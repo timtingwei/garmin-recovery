@@ -1,0 +1,139 @@
+# 规格：Garmin 数据获取与本地存储
+
+- 状态：已审核（2026-11-20）
+- 分支：feat/ingest-garmin
+- 相关决策：ADR-001（Web + PWA）、ADR-002（中国区 + python-garminconnect）、ADR-003（多用户）
+- 已有数据：`scripts/backfill_raw.py` 已把原始 JSON 存在 data/raw/<账号>/，本模块要支持直接导入这些文件
+
+## 目标
+**一次性把后续三个指标需要的原始数据都拉到本地**，之后每天增量同步：
+
+| 后续指标 | 需要的数据 | 本规格是否覆盖 |
+|---|---|---|
+| 恢复分（Recovery） | 夜间 HRV、静息心率、睡眠、呼吸频率 | ✅ |
+| 负荷（Strain） | 全天心率曲线、运动记录（时长、心率、心率区间）、最大心率 | ✅ |
+| 睡眠需求 / 睡眠表现 | 睡眠分期 + 前一天负荷 | ✅ |
+| 参考对比 | Garmin 自己的 HRV 状态、Body Battery、压力、睡眠分 | ✅ |
+| 卡路里与减重（家人） | 每日总消耗/活动/基础代谢卡路里、体重、饮食记录（如有） | ✅ |
+
+**为什么现在就拉心率和运动数据**：补拉历史数据会受限流影响，比较慢。如果这次只拉恢复相关的数据，
+以后做负荷时还要把一年的历史再补拉一遍。一次拉全，原始 JSON 都存下来，以后只需要重新解析。
+
+## 非目标
+- 不计算任何指标（下一份规格 metrics）
+- 不做 Web 界面
+- 不拉 GPS 轨迹和逐秒的运动明细（负荷用全天心率 + 运动心率区间就够了）
+- 不做 Web 登录（Web 阶段单独写规格）；本模块只负责按账号同步数据
+
+## 拉取的数据
+| 类型 | 库方法 | 频率 | 关键字段 |
+|---|---|---|---|
+| HRV | `get_hrv_data(date)` | 每天 | `hrvSummary.lastNightAvg`、`weeklyAvg`、`status`、基线范围 |
+| 每日统计 | `get_stats(date)` | 每天 | `restingHeartRate`、压力、Body Battery 最高/最低、步数、活动卡路里 |
+| 睡眠 | `get_sleep_data(date)` | 每天 | `dailySleepDTO`：总时长、深睡/浅睡/REM/清醒、睡眠分、开始/结束（GMT）、平均呼吸频率 |
+| 全天心率 | `get_heart_rates(date)` | 每天 | `heartRateValues`：[时间戳, 心率] 序列（约 2 分钟一个点） |
+| 运动记录 | `get_activities_by_date(start, end)` | 按日期范围 | 运动 ID、类型、开始时间（GMT）、时长、平均/最大心率、Garmin 训练效果 |
+| 运动心率区间 | `get_activity_hr_in_timezones(id)` | 每次运动一次 | 各心率区间的秒数 |
+| 用户资料 | `get_user_profile()` | 每次同步一次 | 性别、出生年份、身高、最大心率设置（TRIMP 计算需要） |
+| 体重 | `get_weigh_ins(start, end)` | 按日期范围 | 日期、体重、体脂（有体脂秤或手动记录时） |
+| 饮食记录 | `get_nutrition_daily_food_log(date)` | 每天 | 摄入卡路里、三大营养素（需 Connect+ 订阅，中国区可能没有，拿不到就为空） |
+| 设备 | `get_devices()` | 每次同步一次 | 设备 ID、型号 |
+
+## 接口定义
+
+### 配置
+`.env`（不进 Git）只放全局配置：
+```
+GARMIN_DB_PATH=data/garmin.db
+```
+账号信息存在数据库的 `garmin_account` 表：名字、区域（cn/global）、时区、token 路径
+（默认 `~/.garminconnect-<名字>`）。密码不保存，只在 `login` 时由本人交互输入一次。
+
+### CLI
+```
+garmin-recovery account add <名字> --region cn --tz Asia/Shanghai
+garmin-recovery login <名字>                 # 本人输入密码（支持验证码），保存 token
+garmin-recovery sync [<名字>]                # 增量；不写名字则依次同步所有账号
+garmin-recovery backfill <名字> --days 365    # 补拉历史，可中断续跑
+garmin-recovery import-raw <名字> data/raw/<名字>   # 导入 backfill_raw.py 保存的原始 JSON
+garmin-recovery status                       # 每个账号的数据覆盖范围、缺失天数、最近同步结果
+```
+
+### 模块
+```
+src/garmin_recovery/
+  config.py          读取配置
+  ingest/source.py   DataSource 协议：fetch_day(date)、fetch_activities(start, end)、
+                     fetch_activity_zones(id)、fetch_profile()、list_devices()
+  ingest/garmin.py   基于 python-garminconnect 的实现（唯一访问网络的地方）
+  ingest/parse.py    原始 JSON -> 结构化记录（纯函数）
+  storage/db.py      SQLite 建表、upsert、查询
+  cli.py             命令入口
+```
+
+### 表结构
+除 `garmin_account` 外，每张表都有 `account_id`，并且是主键的第一列。
+```sql
+garmin_account(id INTEGER PRIMARY KEY, name TEXT UNIQUE, region TEXT, timezone TEXT,
+               tokenstore TEXT, created_at TEXT)
+
+raw_payload(account_id, key TEXT, kind TEXT, json TEXT, fetched_at TEXT,
+            PRIMARY KEY(account_id, key, kind))
+  -- key 是日期（每日数据）、运动 ID 或日期范围
+
+daily_hrv(account_id, day, last_night_avg REAL, weekly_avg REAL, status TEXT,
+          baseline_low REAL, baseline_high REAL)
+daily_sleep(account_id, day, start_utc TEXT, end_utc TEXT, total_s INT,
+            deep_s INT, light_s INT, rem_s INT, awake_s INT, score INT, avg_resp REAL)
+daily_stats(account_id, day, resting_hr INT, avg_stress INT,
+            body_battery_max INT, body_battery_min INT, steps INT,
+            total_kcal INT, active_kcal INT, bmr_kcal INT)
+daily_nutrition(account_id, day, intake_kcal INT, protein_g REAL, fat_g REAL,
+                carbs_g REAL, source TEXT)   -- source: garmin | manual
+weigh_in(account_id, ts_utc, weight_kg REAL, body_fat_pct REAL, source TEXT)
+hr_sample(account_id, ts_utc, bpm INT)
+activity(account_id, id, day, type TEXT, start_utc TEXT, duration_s REAL,
+         avg_hr INT, max_hr INT, kcal INT, aerobic_te REAL, anaerobic_te REAL, device_id TEXT)
+activity_hr_zone(account_id, activity_id, zone INT, seconds REAL, low_bpm INT)
+profile(account_id PRIMARY KEY, sex TEXT, birth_year INT, height_cm REAL,
+        max_hr INT, updated_at TEXT)
+sync_log(id INTEGER PRIMARY KEY, account_id, started_at TEXT, finished_at TEXT,
+         days_ok INT, days_failed INT, error TEXT)
+```
+`day` 是**醒来那天**的本地日期，与 Garmin 的 calendarDate 一致。
+
+## 验收标准
+- [ ] 解析：给定 fixture JSON，正确解析出上表所有字段；字段缺失时存 NULL，不报错
+- [ ] 解析：HRV 的 status 有值但 lastNightAvg 为空时（实测出现过），当天 HRV 均值记为 NULL，status 照常保存
+- [ ] 解析：全天心率中值为 null 的点（没戴表）跳过，不存 0
+- [ ] 时区：睡眠和运动时间只取 `*GMT` 字段；fixture 中故意让 Local 字段偏差 16 小时，结果不受影响
+- [ ] 幂等：同一天同步两次，各表行数不变，内容更新为最新值；心率点按时间戳去重
+- [ ] 原始数据：每次拉取的原始 JSON 存进 raw_payload，并能单独从 raw_payload 重建所有结构化表
+- [ ] 增量：`sync` 只请求"最后一天往前 2 天"到今天（Garmin 有时会补数据）
+- [ ] 补拉：`backfill --days N` 可以中断后继续；单天失败时记录下来并继续下一天，最后汇总
+- [ ] 运动心率区间：已经拉过的运动不重复请求
+- [ ] 限流：请求之间至少间隔 1 秒；遇到 429 时指数退避重试，最多 3 次，仍失败就停止本次同步并写 sync_log
+- [ ] 认证：token 失效且无法自动续期时，给出明确提示"请运行 garmin-recovery login"，退出码非 0
+- [ ] 安全：日志和异常信息中不出现密码和 token；数据库和 token 路径都在 .gitignore 范围内
+- [ ] 区域：每个账号按自己的 region 设置 `is_cn`；一个 cn 账号和一个 global 账号可以同时同步
+- [ ] 多账号隔离：两个账号写入同一天的数据互不覆盖；存储层的每个查询函数都必须传 account_id
+- [ ] 多账号容错：一个账号 token 失效，其他账号照常同步，status 里标出失效的账号
+- [ ] 导入：`import-raw` 能导入 backfill_raw.py 保存的目录，结果与在线同步相同
+- [ ] 饮食：营养接口返回空或报错时，daily_nutrition 不写入行，不影响其他数据
+- [ ] 测试不访问网络：除 `ingest/garmin.py` 外，所有测试使用假 DataSource 和 fixture
+
+## 涉及文件
+- src/garmin_recovery/**（见上方模块）
+- tests/fixtures/*.json（虚构数据，结构参考 tests/fixtures/structure/ 里的脱敏样例）
+- tests/test_parse.py、tests/test_storage.py、tests/test_sync.py
+- pyproject.toml（依赖：garminconnect==0.3.20、python-dotenv、typer）
+
+## 开放问题
+1. ~~确认中国区能拿到 HRV、睡眠、静息心率~~ **已解决（2026-11-20 探测）**：7 天里 HRV 6 天、
+   静息心率 7 天、睡眠 6 天有数据，字段名与上表一致
+2. ~~Instinct 3 在另一个账号~~ **已决定支持多账号（ADR-003）**。家人账号也是中国区
+3. **数据来源设备**：每日数据里是否带设备 ID，等脱敏样例出来后确认；如果不带，只在运动记录上记录设备
+4. **全天心率、运动区间的字段**：未经过探测脚本验证，实现时先补充到探测脚本里跑一次
+5. 历史补拉天数：建议 365 天。每天约 4 个请求，加上运动区间请求，按 1 秒间隔估计需要 30–40 分钟
+6. 定时同步：建议 systemd timer（每天 9:00 和 21:00），放在下一份部署规格里
+7. 本机没有装 uv：开发前先安装，或者把 AGENTS.md 改成 pip/venv

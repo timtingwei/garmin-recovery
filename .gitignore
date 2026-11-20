@@ -1,0 +1,32 @@
+# secrets
+.env
+.env.*
+*.token
+.garminconnect/
+.garth/
+
+# personal health data — never commit
+data/
+*.db
+*.sqlite
+*.fit
+exports/
+
+# claude local settings
+.claude/settings.local.json
+
+# python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# os / editor
+.DS_Store
+.vscode/
+.idea/
