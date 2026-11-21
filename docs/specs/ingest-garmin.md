@@ -222,6 +222,13 @@ def import_raw_dir(store, account_id, path: Path) -> int       # 返回导入的
 4. （Tester 提出的缺口，Lead 决定）返回结果中落在 [s, e] 之外的记录照常写入，不丢数据；
    范围按账号本地日期判断，与真实 Garmin 接口按本地日期筛选运动的行为一致
 
+### 审查修复第 3 轮（2026-11-21，Codex 第 3 次审查 PR #3 提出，Lead 决定）
+1. **范围型数据不做"按旧数据主键撤销"**：activities、weigh_ins 覆盖旧原始数据时，只按第 2 轮第 1 条删除
+   [s, e] 内的当前记录，不再删除旧数据里出现过、但现在已经移到范围之外的记录
+   （例如运动日期被修正到另一个范围）。第 1 轮第 1 条的撤销规则只用于每日数据和 activity_hr_zones
+2. **import_raw_dir 按抓取先后导入**：按文件修改时间（mtime）升序导入，mtime 相同时按路径排序；
+   导入后的结果必须与按同样先后顺序在线同步的结果一致
+
 ## 验收标准
 - [ ] 解析：给定 fixture JSON，正确解析出上表所有字段；字段缺失时存 NULL，不报错
 - [ ] 解析：HRV 的 status 有值但 lastNightAvg 为空时（实测出现过），当天 HRV 均值记为 NULL，status 照常保存
