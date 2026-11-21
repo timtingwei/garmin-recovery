@@ -7,7 +7,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -68,13 +71,38 @@ def test_dockerfile_final_base_is_python_312_slim() -> None:
 
 
 def test_dockerfile_runs_as_non_root_app_user() -> None:
+    """规格「审查修复第 1 轮」：应用以 app（uid 1000）运行，由入口脚本降权保证。"""
+    runs = args_of("RUN")
+    assert any(
+        re.search(r"\b(useradd|adduser)\b", r)
+        and re.search(r"\b1000\b", r)
+        and re.search(r"\bapp\b", r)
+        for r in runs
+    ), "要创建 uid 1000 的用户 app"
+
+    entry = args_of("ENTRYPOINT")
+    assert entry, "缺少 ENTRYPOINT"
+    assert "docker-entrypoint.sh" in entry[-1], entry[-1]
+
+    copies = [a for a in args_of("COPY") + args_of("ADD") if "docker-entrypoint.sh" in a]
+    assert copies, "docker-entrypoint.sh 要 COPY 进镜像"
+    chmod_on_copy = any(re.search(r"--chmod=0?[0-7]*[157][0-7]*\b", c) for c in copies)
+    chmod_in_run = any(
+        re.search(r"\bchmod\b", r)
+        and "docker-entrypoint.sh" in r
+        and re.search(r"(\+x|\b0?[0-7]?[157][0-7][0-7]\b)", r)
+        for r in runs
+    )
+    assert chmod_on_copy or chmod_in_run, (
+        "docker-entrypoint.sh 要可执行（COPY --chmod 或 chmod +x）"
+    )
+
+    # 入口脚本需要 root 修正 /data 权限：最后不能切到非 root 用户
     users = args_of("USER")
-    assert users, "缺少 USER"
-    user = users[-1].split(":")[0]
-    assert user not in ("root", "0")
-    assert user in ("app", "1000")
-    text = read("Dockerfile")
-    assert "1000" in text, "规格：用户 app 的 uid 为 1000"
+    if users:
+        assert users[-1].split(":")[0] in ("root", "0"), (
+            "入口脚本需以 root 启动，不要以 USER app 结尾"
+        )
 
 
 def test_dockerfile_healthcheck_uses_api_health() -> None:
@@ -111,6 +139,84 @@ def test_dockerfile_installs_with_uv_from_lock_without_dev() -> None:
     assert any(re.search(r"--(frozen|locked)\b", r) for r in uv_runs), "要按 uv.lock 安装"
     assert all("--no-dev" in r for r in uv_runs if "uv sync" in r), "不能安装 dev 依赖"
     assert "uv.lock" in read("Dockerfile"), "镜像构建要用到 uv.lock"
+
+
+# ================================================================ docker-entrypoint.sh
+
+
+def entrypoint() -> str:
+    """入口脚本文本：去掉注释行，合并续行。"""
+    text = read("docker-entrypoint.sh")
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    return code.replace("\\\n", " ")
+
+
+def test_entrypoint_shebang_and_set_e() -> None:
+    text = read("docker-entrypoint.sh")
+    assert text.splitlines()[0].strip() == "#!/bin/sh"
+    assert re.search(r"^\s*set\s+-[a-z]*e", entrypoint(), flags=re.M), "要 set -e"
+
+
+def test_entrypoint_checks_root() -> None:
+    code = entrypoint()
+    assert re.search(r"\bid\s+-u\b", code), "要用 id -u 判断是否 root"
+    assert re.search(r"""(-eq|-ne|!?=)\s*["']?0["']?(\s|\]|;|$)""", code, flags=re.M)
+
+
+def test_entrypoint_creates_data_dirs() -> None:
+    code = entrypoint()
+    mkdirs = " ".join(re.findall(r"\bmkdir\b[^\n]*", code))
+    assert "/data/tokens" in mkdirs
+    assert "/data/backups" in mkdirs
+
+
+def test_entrypoint_chowns_data_to_app() -> None:
+    chowns = re.findall(r"\bchown\b[^\n]*", entrypoint())
+    assert any(re.search(r"\b(app|1000)\b", c) and "/data" in c for c in chowns), chowns
+
+
+def test_entrypoint_drops_privileges_with_setpriv() -> None:
+    lines = [ln for ln in entrypoint().splitlines() if re.search(r"\bsetpriv\b", ln)]
+    assert lines, "要用 setpriv 降权"
+    line = " ".join(lines)
+    assert re.search(r"--reuid[= ](app|1000)\b", line), line
+    assert re.search(r"--regid[= ](app|1000)\b", line), line
+    assert re.search(r"--(init|clear)-groups\b", line), line
+
+
+def test_entrypoint_execs_command_in_both_branches() -> None:
+    code = entrypoint()
+    assert re.search(r'\bexec\s+setpriv\b[^\n]*"\$@"', code), 'root 分支：exec setpriv ... "$@"'
+    assert re.search(r'^\s*exec\s+"\$@"', code, flags=re.M), '非 root 分支：exec "$@"'
+
+
+def test_entrypoint_does_not_loosen_permissions() -> None:
+    code = entrypoint()
+    assert not re.search(r"\bchmod\b[^\n]*\b0?777\b", code)
+    assert not re.search(r"\bchmod\b[^\n]*\b[augo]*\+rwx\b", code)
+    assert not re.search(r"\bchmod\b[^\n]*\bo\+w\b", code)
+
+
+def test_entrypoint_non_root_execs_directly(tmp_path: Path) -> None:
+    """当前用户非 root：入口脚本不修改任何东西，直接 exec 命令。"""
+    script = ROOT / "docker-entrypoint.sh"
+    assert script.is_file(), "docker-entrypoint.sh 不存在"
+    if os.geteuid() == 0:
+        pytest.skip("以 root 运行，无法验证非 root 分支")
+    sh = shutil.which("sh")
+    if sh is None:
+        pytest.skip("没有 sh")
+    proc = subprocess.run(  # noqa: S603
+        [sh, str(script), "echo", "ok"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "ok"
 
 
 # ================================================================ .dockerignore
