@@ -58,3 +58,6 @@ weight_goal(account_id PRIMARY KEY, target_kg REAL, weekly_rate_kg REAL, start_d
 1. 网页里录入的体重要不要写回 Garmin？（库支持 `add_weigh_in`。写回的好处是 Garmin App 里也能看到）
 2. 建议摄入的下限：为安全起见，设一个最低值（如女性 1200 kcal/天），并给出提示
 3. 是否需要提醒功能（如晚上 9 点还没记录晚餐）
+4. **（来自 PR #3 验收，写本规格前必须决定）** 当前 ingest 的 `rebuild` 会清空该账号全部 weigh_in 和 daily_nutrition，
+   体重的范围删除也不区分 source。引入手动记录（source=manual）后，这些行不来自 raw，会被 rebuild 或补拉体重删掉。
+   建议：手动记录存到独立的表（如 manual_weigh_in、food_log），或者让 rebuild 和范围删除只作用于 source=garmin 的行
