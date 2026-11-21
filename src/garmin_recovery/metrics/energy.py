@@ -41,7 +41,8 @@ def calibration(
         实际隐含消耗 = (Σ 摄入 − 体重变化 × 7700) / 天数
         k            = clamp(实际隐含消耗 / 区间内 Garmin 平均消耗, 0.80, 1.20)
     区间长度 < min_days → (1.0, "calibration_insufficient_days")；
-    区间开始前一天或最后一天的趋势值为 None → (1.0, "calibration_no_trend")。
+    区间开始前一天或最后一天的趋势值为 None → (1.0, "calibration_no_trend")；
+    区间内 Garmin 平均消耗 ≤ 0 → (1.0, "calibration_no_burn")。
     """
     n = len(intakes)
     if len(burns) != n or len(complete) != n or len(trend_kg) != n + 1:
@@ -69,8 +70,11 @@ def calibration(
     burn = [v for v in burns[a : b + 1] if v is not None]
     if len(intake) < days or not burn:
         return 1.0, "calibration_insufficient_days"
+    avg_burn = sum(burn) / len(burn)
+    if avg_burn <= 0:  # Garmin 消耗为 0（数据缺失）时无法校准
+        return 1.0, "calibration_no_burn"
     implied = (sum(intake) - (end - start) * KCAL_PER_KG) / days
-    k = implied / (sum(burn) / len(burn))
+    k = implied / avg_burn
     return max(K_MIN, min(K_MAX, k)), None
 
 

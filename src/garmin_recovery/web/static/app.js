@@ -20,7 +20,7 @@ const freshData = () => ({
   trend: { chart: "recovery", range: 30, data: {} },
   sport: { items: [], more: false, selected: null, loaded: false },
   family: null,
-  food: { day: null, cache: {}, meal: food.defaultMeal(), weightInfo: "" },
+  food: { day: null, cache: {}, meal: food.defaultMeal(), weightInfo: "", editing: null, editMeal: null, editDraft: null },
   goal: null,
 });
 const state = { me: null, page: "today", gen: 0, ...freshData() };
@@ -144,6 +144,14 @@ function handle(e) {
   else showError(e);
 }
 
+// 读取"记录一餐"表单里选择的份数；自定义时弹窗输入。非法时提示并返回 null
+function readServings() {
+  let v = $("#logServings")?.value ?? "1";
+  if (v === "custom") v = prompt("份数（0.1–10）", "1") ?? "1";
+  const n = parseFloat(v);
+  if (!(n >= 0.1 && n <= 10)) { $("#logErr").textContent = "份数要在 0.1 到 10 之间"; return null; }
+  return n;
+}
 // 饮食数据变化后：清掉受影响的缓存（饮食、今日热量环、热量和体重趋势）
 function foodChanged() {
   state.food.cache = {}; state.todayCache = {};
@@ -164,7 +172,7 @@ async function saveSetting(changes) {
 }
 
 document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-page],[data-range],[data-chart],[data-act],[data-back],[data-jump],[data-goto-act],[data-more],[data-toggle],[data-logout],[data-retry],[data-day-back],[data-meal],[data-add-item],[data-del-log],[data-incomplete],[data-goto-food]");
+  const t = e.target.closest("[data-page],[data-range],[data-chart],[data-act],[data-back],[data-jump],[data-goto-act],[data-more],[data-toggle],[data-logout],[data-retry],[data-day-back],[data-meal],[data-add-item],[data-del-log],[data-incomplete],[data-goto-food],[data-edit-log],[data-edit-meal],[data-cancel-edit],[data-save-log]");
   if (!t || !state.me) return;
   try {
     if (t.dataset.page) { window.scrollTo(0, 0); return go(t.dataset.page); }
@@ -180,7 +188,29 @@ document.addEventListener("click", async (e) => {
     if (t.dataset.dayBack) { state.todayDay = shiftDay(state.baseDay, +t.dataset.dayBack); return go("today"); }
     if (t.hasAttribute("data-retry")) return go(state.page);
     if (t.dataset.meal) { state.food.meal = t.dataset.meal; return render(); }
-    if (t.dataset.addItem) return foodAction(() => api.addLog({ day: state.food.day, meal: state.food.meal, food_item_id: +t.dataset.addItem }));
+    if (t.dataset.addItem) {
+      const servings = readServings();
+      if (servings == null) return;
+      return foodAction(() => api.addLog({ day: state.food.day, meal: state.food.meal, food_item_id: +t.dataset.addItem, servings }));
+    }
+    if (t.dataset.editLog) { state.food.editing = +t.dataset.editLog; state.food.editMeal = null; state.food.editDraft = null; return render(); }
+    if (t.dataset.editMeal) {
+      // 切换餐别会重新渲染编辑框：先保存已经改过的份数和卡路里（Codex PR 17）
+      state.food.editDraft = { servings: $("#editServings")?.value, kcal: $("#editKcal")?.value };
+      state.food.editMeal = t.dataset.editMeal;
+      return render();
+    }
+    if (t.hasAttribute("data-cancel-edit")) { state.food.editing = null; return render(); }
+    if (t.dataset.saveLog) {
+      const id = +t.dataset.saveLog, body = { servings: parseFloat($("#editServings").value) };
+      if (!(body.servings >= 0.1 && body.servings <= 10)) { $("#logErr").textContent = "份数要在 0.1 到 10 之间"; return; }
+      const kcalEl = $("#editKcal"), kcal = parseFloat(kcalEl.value);
+      if (Number.isNaN(kcal) || kcal < 0) { $("#logErr").textContent = "卡路里要填 0 或以上的数字"; return; }
+      if (String(Math.round(kcal)) !== kcalEl.dataset.orig) body.kcal = kcal;  // 改了卡路里才传，否则按份数换算
+      if (state.food.editMeal) body.meal = state.food.editMeal;
+      state.food.editing = null;
+      return foodAction(() => api.patchLog(id, body));
+    }
     if (t.dataset.delLog) return foodAction(() => api.deleteLog(+t.dataset.delLog));
     if (t.hasAttribute("data-incomplete")) {
       const cur = state.food.cache[state.food.day];
@@ -194,11 +224,9 @@ document.addEventListener("submit", (e) => {
   if (e.target.id === "logForm") {
     e.preventDefault();
     const name = $("#logName").value.trim(), kcal = parseFloat($("#logKcal").value);
-    let servings = $("#logServings").value;
-    if (servings === "custom") servings = prompt("份数（0.1–10）", "1") ?? "1";
-    servings = parseFloat(servings);
+    const servings = readServings();
+    if (servings == null) return;
     if (!name || Number.isNaN(kcal)) { $("#logErr").textContent = "请填写食物名和卡路里"; return; }
-    if (!(servings >= 0.1 && servings <= 10)) { $("#logErr").textContent = "份数要在 0.1 到 10 之间"; return; }
     foodAction(() => api.addLog({ day: state.food.day, meal: state.food.meal, name, kcal: kcal * servings, servings, save_as_item: $("#saveItem").checked }));
   }
   if (e.target.id === "weightForm") {

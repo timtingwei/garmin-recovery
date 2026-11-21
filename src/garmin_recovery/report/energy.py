@@ -113,7 +113,7 @@ class _Energy:
 
     def suggestion(self, day: date) -> tuple[int | None, bool, float, str | None]:
         past = [day - timedelta(days=k) for k in range(BURN_DAYS, 0, -1)]
-        burns = [self.burn[d] for d in past if self.burn.get(d) is not None]
+        burns = [self.burn[d] for d in past if self.burn.get(d) is not None and self.burn[d] > 0]
         win = [day - timedelta(days=k) for k in range(CAL_DAYS, 0, -1)]
         comp = [self.complete(d) for d in win]
         k, reason = calibration(
