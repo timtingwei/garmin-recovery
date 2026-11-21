@@ -197,6 +197,18 @@ def import_raw_dir(store, account_id, path: Path) -> int       # 返回导入的
 10. `ProfileRow.updated_at` = 解析时的 UTC 时间
 11. .gitignore 增加 `.garminconnect*`（已加）
 
+### 审查修复第 1 轮（2026-11-21，Codex 在 PR #3 提出，Lead 决定）
+1. **重新拉取时撤销失效记录**：同一 (kind, key) 的原始数据被新数据覆盖时，先删除旧原始数据解析出的结构化行
+   （按各表主键），再写入新数据解析出的行。例如某天心率点变成 null 后重新同步，该点从 hr_sample 中消失；
+   某天睡眠响应变成 null 后，该天的 daily_sleep 行消失。只影响本账号
+2. **rebuild 按抓取先后重放**：`raw_payload.fetched_at` 精确到微秒，`rebuild` 按 fetched_at 升序重放，
+   后抓取的数据胜出（与在线同步的结果一致）。`iter_raw` 的顺序不做要求
+3. **认证失败也写 sync_log**：新增 `sync.log_auth_failure(store, account_id) -> SyncResult`，
+   写一行 error="auth_expired"、days_ok=0、days_failed=0 的 sync_log 并返回对应的 SyncResult；
+   CLI 在 GarminSource 初始化时认证失败的路径调用它
+4. **按账号时区计算"今天"**：新增 `sync.local_today(timezone: str, now: datetime | None = None) -> date`，
+   返回 now（默认当前时间，必须带时区）在该时区下的日期；CLI 的 sync 和 backfill 对每个账号分别使用它
+
 ## 验收标准
 - [ ] 解析：给定 fixture JSON，正确解析出上表所有字段；字段缺失时存 NULL，不报错
 - [ ] 解析：HRV 的 status 有值但 lastNightAvg 为空时（实测出现过），当天 HRV 均值记为 NULL，status 照常保存
