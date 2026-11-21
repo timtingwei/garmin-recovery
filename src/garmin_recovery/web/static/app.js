@@ -104,7 +104,8 @@ async function load() {
   }
   if ((p === "me" || p === "food") && !state.goal) state.goal = await fresh(gen, api.goal());
   if (p === "me" && state.garmin.bound) {
-    [state.sync, state.backfill] = await fresh(gen, Promise.all([api.syncStatus(), api.backfillStatus()]));
+    const [sy, bf] = await fresh(gen, Promise.all([api.syncStatus(), api.backfillStatus()]));
+    setSyncStatus(sy, bf);
     scheduleSyncRefresh();
   }
   if (p === "food") {
@@ -160,6 +161,13 @@ function handle(e) {
   else showError(e);
 }
 
+// 保存同步/补拉状态。补拉完成时间变了（不管是否一直停在"我的"页看着它完成）就清空健康数据缓存（Codex PR 26）
+function setSyncStatus(sy, bf) {
+  const prev = state.backfill;
+  state.sync = sy; state.backfill = bf;
+  if (bf?.finished_at && bf.finished_at !== prev?.finished_at) clearDataCaches();
+}
+
 // 只刷新"我的"页的同步/补拉区域；不在"我的"页或区域不存在时整页渲染
 function renderSyncArea() {
   const el = $("#syncArea");
@@ -179,11 +187,10 @@ function scheduleSyncRefresh() {
   const gen = state.gen;
   syncTimer = setTimeout(async () => {
     if (state.page !== "me" || gen !== state.gen) return;
-    const wasBackfilling = state.backfill?.running;
     try {
-      [state.sync, state.backfill] = await fresh(gen, Promise.all([api.syncStatus(), api.backfillStatus()]));
+      const [sy, bf] = await fresh(gen, Promise.all([api.syncStatus(), api.backfillStatus()]));
+      setSyncStatus(sy, bf);
     } catch (e) { return handle(e); }
-    if (wasBackfilling && !state.backfill.running) clearDataCaches();
     renderSyncArea(); scheduleSyncRefresh();
   }, wait);
 }
@@ -271,7 +278,7 @@ function garminTest() {
 function startBackfill() {
   const days = +$("#bfDays").value;
   return uiAction(async (gen) => {
-    state.backfill = await fresh(gen, api.backfill(days));
+    setSyncStatus(state.sync, await fresh(gen, api.backfill(days)));
     ui().justBound = false;
     scheduleSyncRefresh();
   }, "testMsg");
