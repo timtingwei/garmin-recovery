@@ -1,0 +1,193 @@
+{
+  "dailySleepDTO": {
+    "id": 0,
+    "userProfilePK": 0,
+    "calendarDate": "2000-01-01",
+    "sleepTimeSeconds": 0,
+    "napTimeSeconds": 0,
+    "sleepWindowConfirmed": true,
+    "sleepWindowConfirmationType": "<str>",
+    "sleepStartTimestampGMT": 0,
+    "sleepEndTimestampGMT": 0,
+    "sleepStartTimestampLocal": 0,
+    "sleepEndTimestampLocal": 0,
+    "autoSleepStartTimestampGMT": null,
+    "autoSleepEndTimestampGMT": null,
+    "sleepQualityTypePK": null,
+    "sleepResultTypePK": null,
+    "unmeasurableSleepSeconds": 0,
+    "deepSleepSeconds": 0,
+    "lightSleepSeconds": 0,
+    "remSleepSeconds": 0,
+    "awakeSleepSeconds": 0,
+    "deviceRemCapable": true,
+    "retro": false,
+    "sleepFromDevice": true,
+    "averageRespirationValue": 0,
+    "lowestRespirationValue": 0,
+    "highestRespirationValue": 0,
+    "awakeCount": 0,
+    "avgSleepStress": 0,
+    "ageGroup": "<str>",
+    "sleepScoreFeedback": "<str>",
+    "sleepScoreInsight": "<str>",
+    "sleepScorePersonalizedInsight": "<str>",
+    "sleepScores": {
+      "totalDuration": {
+        "qualifierKey": "<str>",
+        "optimalStart": 0,
+        "optimalEnd": 0
+      },
+      "stress": {
+        "qualifierKey": "<str>",
+        "optimalStart": 0,
+        "optimalEnd": 0
+      },
+      "awakeCount": {
+        "qualifierKey": "<str>",
+        "optimalStart": 0,
+        "optimalEnd": 0
+      },
+      "overall": {
+        "value": 0,
+        "qualifierKey": "<str>"
+      },
+      "remPercentage": {
+        "value": 0,
+        "qualifierKey": "<str>",
+        "optimalStart": 0,
+        "optimalEnd": 0,
+        "idealStartInSeconds": 0,
+        "idealEndInSeconds": 0
+      },
+      "restlessness": {
+        "qualifierKey": "<str>",
+        "optimalStart": 0,
+        "optimalEnd": 0
+      },
+      "lightPercentage": {
+        "value": 0,
+        "qualifierKey": "<str>",
+        "optimalStart": 0,
+        "optimalEnd": 0,
+        "idealStartInSeconds": 0,
+        "idealEndInSeconds": 0
+      },
+      "deepPercentage": {
+        "value": 0,
+        "qualifierKey": "<str>",
+        "optimalStart": 0,
+        "optimalEnd": 0,
+        "idealStartInSeconds": 0,
+        "idealEndInSeconds": 0
+      }
+    },
+    "sleepVersion": 0
+  },
+  "sleepMovement": [
+    {
+      "startGMT": "2000-01-01T00:00:00.0",
+      "endGMT": "2000-01-01T00:00:00.0",
+      "activityLevel": 0
+    },
+    {
+      "startGMT": "2000-01-01T00:00:00.0",
+      "endGMT": "2000-01-01T00:00:00.0",
+      "activityLevel": 0
+    }
+  ],
+  "remSleepData": true,
+  "sleepLevels": [
+    {
+      "startGMT": "2000-01-01T00:00:00.0",
+      "endGMT": "2000-01-01T00:00:00.0",
+      "activityLevel": 0
+    },
+    {
+      "startGMT": "2000-01-01T00:00:00.0",
+      "endGMT": "2000-01-01T00:00:00.0",
+      "activityLevel": 0
+    }
+  ],
+  "sleepRestlessMoments": [
+    {
+      "value": 0,
+      "startGMT": 0
+    },
+    {
+      "value": 0,
+      "startGMT": 0
+    }
+  ],
+  "restlessMomentsCount": 0,
+  "wellnessEpochRespirationDataDTOList": [
+    {
+      "startTimeGMT": 0,
+      "respirationValue": 0
+    },
+    {
+      "startTimeGMT": 0,
+      "respirationValue": 0
+    }
+  ],
+  "wellnessEpochRespirationAveragesList": [
+    {
+      "epochEndTimestampGmt": 0,
+      "respirationAverageValue": 0,
+      "respirationHighValue": null,
+      "respirationLowValue": null
+    },
+    {
+      "epochEndTimestampGmt": 0,
+      "respirationAverageValue": 0,
+      "respirationHighValue": 0,
+      "respirationLowValue": 0
+    }
+  ],
+  "respirationVersion": 0,
+  "sleepHeartRate": [
+    {
+      "value": 0,
+      "startGMT": 0
+    },
+    {
+      "value": 0,
+      "startGMT": 0
+    }
+  ],
+  "sleepStress": [
+    {
+      "value": 0,
+      "startGMT": 0
+    },
+    {
+      "value": 0,
+      "startGMT": 0
+    }
+  ],
+  "sleepBodyBattery": [
+    {
+      "value": 0,
+      "startGMT": 0
+    },
+    {
+      "value": 0,
+      "startGMT": 0
+    }
+  ],
+  "skinTempDataExists": false,
+  "hrvData": [
+    {
+      "value": 0,
+      "startGMT": 0
+    },
+    {
+      "value": 0,
+      "startGMT": 0
+    }
+  ],
+  "avgOvernightHrv": 0,
+  "hrvStatus": "<str>",
+  "bodyBatteryChange": 0,
+  "restingHeartRate": 0
+}

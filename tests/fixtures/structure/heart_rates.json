@@ -1,0 +1,32 @@
+{
+  "userProfilePK": 0,
+  "calendarDate": "2000-01-01",
+  "startTimestampGMT": "2000-01-01T00:00:00.0",
+  "endTimestampGMT": "2000-01-01T00:00:00.0",
+  "startTimestampLocal": "2000-01-01T00:00:00.0",
+  "endTimestampLocal": "2000-01-01T00:00:00.0",
+  "maxHeartRate": 0,
+  "minHeartRate": 0,
+  "restingHeartRate": 0,
+  "lastSevenDaysAvgRestingHeartRate": 0,
+  "heartRateValueDescriptors": [
+    {
+      "index": 0,
+      "key": "<str>"
+    },
+    {
+      "index": 0,
+      "key": "<str>"
+    }
+  ],
+  "heartRateValues": [
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      0
+    ]
+  ]
+}

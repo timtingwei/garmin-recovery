@@ -102,6 +102,85 @@ sync_log(id INTEGER PRIMARY KEY, account_id, started_at TEXT, finished_at TEXT,
 ```
 `day` 是**醒来那天**的本地日期，与 Garmin 的 calendarDate 一致。
 
+## 接口细节（2026-11-21 Lead 补充，依据 tests/fixtures/structure/ 里的脱敏真实结构）
+
+### 原始字段 → 表字段
+| 表.字段 | 原始字段 | 说明 |
+|---|---|---|
+| daily_hrv.last_night_avg / weekly_avg / status | `hrvSummary.lastNightAvg` / `weeklyAvg` / `status` | 整个响应为 null 时不写行 |
+| daily_hrv.baseline_low / baseline_high | `hrvSummary.baseline.balancedLow` / `balancedUpper` | |
+| daily_sleep.start_utc / end_utc | `dailySleepDTO.sleepStartTimestampGMT` / `sleepEndTimestampGMT` | **毫秒时间戳**，转成 UTC ISO 8601（`2026-11-19T14:05:00Z`） |
+| daily_sleep.total_s / deep_s / light_s / rem_s / awake_s | `sleepTimeSeconds` / `deepSleepSeconds` / `lightSleepSeconds` / `remSleepSeconds` / `awakeSleepSeconds` | `sleepTimeSeconds` 为 null 时不写行 |
+| daily_sleep.score / avg_resp | `sleepScores.overall.value` / `averageRespirationValue` | |
+| daily_stats.resting_hr / avg_stress | `restingHeartRate` / `averageStressLevel` | stress 为负数（-1、-2 表示无数据）时存 NULL |
+| daily_stats.body_battery_max / min | `bodyBatteryHighestValue` / `bodyBatteryLowestValue` | |
+| daily_stats.steps / total_kcal / active_kcal / bmr_kcal | `totalSteps` / `totalKilocalories` / `activeKilocalories` / `bmrKilocalories` | |
+| hr_sample.ts_utc / bpm | `heartRateValues` 的每一项 `[毫秒时间戳, bpm或null]` | bpm 为 null 的点跳过 |
+| activity.* | `activityId`、`activityType.typeKey`、`startTimeGMT`（"YYYY-MM-DD HH:MM:SS"，UTC）、`duration`（秒）、`averageHR`、`maxHR`、`calories`、`aerobicTrainingEffect`、`anaerobicTrainingEffect`、`deviceId` | activity.day = startTimeGMT 换算到账号时区后的日期 |
+| activity_hr_zone.* | 列表项的 `zoneNumber`、`secsInZone`、`zoneLowBoundary` | |
+| profile.sex / birth_year / height_cm | `userData.gender`、`userData.birthDate` 的年份、`userData.height` | **原始数据里没有最大心率**，profile.max_hr 暂时为 NULL，由 metrics 阶段估算 |
+| weigh_in | `dailyWeightSummaries[].allWeightMetrics[]`：`timestampGMT`（毫秒）、`weight`（**克**）、`bodyFat` | 本人账号没有体重记录，结构**未经实测**，等家人账号的数据验证；解析不了的条目跳过并计数 |
+| daily_nutrition | 本期**只存原始 JSON，不解析** | 实测 `mealDetails`、`loggedFoodsWithServingSizes` 都是空列表；摄入数据改由 nutrition-weight 规格的手动记录提供 |
+
+### Python 接口（测试只能依赖这些）
+```python
+# garmin_recovery/ingest/source.py
+class AuthExpired(Exception): ...        # token 失效且无法续期
+class RateLimited(Exception): ...        # 429
+
+DAILY_KINDS = ("hrv", "stats", "sleep", "heart_rates", "nutrition")
+
+class DataSource(Protocol):
+    def fetch_daily(self, kind: str, day: date) -> Any: ...            # 原始 JSON，无数据时返回 None
+    def fetch_activities(self, start: date, end: date) -> list[dict]: ...
+    def fetch_activity_zones(self, activity_id: str) -> Any: ...
+    def fetch_weigh_ins(self, start: date, end: date) -> Any: ...
+    def fetch_profile(self) -> Any: ...
+    def fetch_devices(self) -> Any: ...
+
+# garmin_recovery/ingest/parse.py —— 纯函数，输入原始 JSON，输出 dataclass；
+# dataclass 字段名与表字段一致（不含 account_id）。无数据返回 None 或 []
+parse_hrv(day: date, raw) -> HrvRow | None
+parse_sleep(day: date, raw) -> SleepRow | None
+parse_stats(day: date, raw) -> StatsRow | None
+parse_heart_rates(raw) -> list[HrSample]
+parse_activities(raw, tz: str) -> list[ActivityRow]
+parse_hr_zones(activity_id: str, raw) -> list[HrZoneRow]
+parse_weigh_ins(raw) -> list[WeighInRow]
+parse_profile(raw) -> ProfileRow | None
+
+# garmin_recovery/storage/db.py
+class Store:
+    def __init__(self, path: str | Path): ...                  # ":memory:" 可用于测试
+    def add_account(self, name, region, timezone, tokenstore=None) -> int: ...
+    def get_account(self, name) -> Account | None: ...
+    def list_accounts(self) -> list[Account]: ...
+    def save_raw(self, account_id, kind, key, payload) -> None: ...
+    def iter_raw(self, account_id) -> Iterator[tuple[str, str, Any]]: ...   # (kind, key, payload)
+    def upsert(self, account_id, rows: Sequence[Row]) -> None: ...          # 按行类型写入对应表
+    def query(self, account_id, table: str, start: date | None = None,
+              end: date | None = None) -> list[dict]: ...
+    def latest_day(self, account_id) -> date | None: ...       # 有原始每日数据的最后一天
+    def has_raw(self, account_id, kind, key) -> bool: ...
+    def log_sync(self, account_id, started_at, finished_at, days_ok, days_failed, error) -> None: ...
+    def rebuild(self, account_id) -> None: ...                 # 清空该账号结构化表，从 raw 重建
+
+# garmin_recovery/sync.py
+@dataclass
+class SyncResult: days_ok: int; days_failed: int; failed_days: list[date]; error: str | None
+
+def sync_account(store, account_id, source: DataSource, today: date,
+                 sleep: Callable[[float], None] = time.sleep) -> SyncResult  # 增量
+def backfill_account(store, account_id, source, today: date, days: int,
+                     sleep=time.sleep) -> SyncResult
+def import_raw_dir(store, account_id, path: Path) -> int       # 返回导入的文件数，目录结构见 scripts/backfill_raw.py
+```
+- 限流和间隔：`sync` 层在每次调用 source 之前调用 `sleep(1.0)`；遇到 `RateLimited` 依次 `sleep(60)`、`sleep(120)`、`sleep(240)` 后重试，
+  3 次重试都失败就停止并返回 error。测试通过注入假的 `sleep` 来验证，不真的等待
+- `AuthExpired` 直接停止该账号的同步，返回 error="auth_expired"
+- 运动记录按 28 天一块拉取；运动心率区间已有 raw 的不重复请求
+- CLI（typer）只做参数解析，逻辑都在 sync.py 和 Store 里
+
 ## 验收标准
 - [ ] 解析：给定 fixture JSON，正确解析出上表所有字段；字段缺失时存 NULL，不报错
 - [ ] 解析：HRV 的 status 有值但 lastNightAvg 为空时（实测出现过），当天 HRV 均值记为 NULL，status 照常保存

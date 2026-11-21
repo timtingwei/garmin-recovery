@@ -1,0 +1,8 @@
+{
+  "mealDate": "2000-01-01",
+  "dayStartTime": "<str>",
+  "dayEndTime": "<str>",
+  "dailyViewType": "<str>",
+  "mealDetails": [],
+  "loggedFoodsWithServingSizes": []
+}

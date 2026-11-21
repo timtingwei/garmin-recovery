@@ -1,0 +1,38 @@
+{
+  "userProfilePk": 0,
+  "hrvSummary": {
+    "calendarDate": "2000-01-01",
+    "weeklyAvg": 0,
+    "lastNightAvg": 0,
+    "lastNight5MinHigh": 0,
+    "baseline": {
+      "lowUpper": 0,
+      "balancedLow": 0,
+      "balancedUpper": 0,
+      "markerValue": 0
+    },
+    "status": "<str>",
+    "feedbackPhrase": "<str>",
+    "createTimeStamp": "2000-01-01T00:00:00.0"
+  },
+  "hrvReadings": [
+    {
+      "hrvValue": 0,
+      "readingTimeGMT": "2000-01-01T00:00:00.0",
+      "readingTimeLocal": "2000-01-01T00:00:00.0"
+    },
+    {
+      "hrvValue": 0,
+      "readingTimeGMT": "2000-01-01T00:00:00.0",
+      "readingTimeLocal": "2000-01-01T00:00:00.0"
+    }
+  ],
+  "startTimestampGMT": "2000-01-01T00:00:00.0",
+  "endTimestampGMT": "2000-01-01T00:00:00.0",
+  "startTimestampLocal": "2000-01-01T00:00:00.0",
+  "endTimestampLocal": "2000-01-01T00:00:00.0",
+  "sleepStartTimestampGMT": "2000-01-01T00:00:00.0",
+  "sleepEndTimestampGMT": "2000-01-01T00:00:00.0",
+  "sleepStartTimestampLocal": "2000-01-01T00:00:00.0",
+  "sleepEndTimestampLocal": "2000-01-01T00:00:00.0"
+}
