@@ -11,6 +11,10 @@ permissions:
 
 env:
   IMAGE: ghcr.io/timtingwei/garmin-recovery
+  # CI 里命令行帮助不要带终端颜色代码（否则测试按纯文本匹配会失败）
+  NO_COLOR: "1"
+  TERM: dumb
+  _TYPER_FORCE_DISABLE_TERMINAL: "1"
 
 jobs:
   test:
