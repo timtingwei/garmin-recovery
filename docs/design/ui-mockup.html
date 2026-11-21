@@ -1,0 +1,584 @@
+<!-- 界面样稿：2026-11-21 与用户确认。正式前端以此为设计依据（见 docs/specs/web.md）。
+     这是 claude.ai Artifact 的源文件（发布时会自动加上 html/head/body 外壳），直接用浏览器打开也能看。
+     线上预览：https://claude.ai/artifact/JudstGcpUp85Wh85dYxbAL（仅仓库所有者可见） -->
+<title>Garmin 恢复看板样稿</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=Space+Grotesk:wght@500;600;700&display=swap">
+<style>
+/* 布局：手机 = 单列 + 底部 5 个标签；电脑（≥900px）= 左侧导航 + 多列卡片网格 */
+:root {
+  --bg: #f3f5f6; --surface: #ffffff; --surface-2: #e9eef0; --line: #d6dee2;
+  --fg: #16232b; --muted: #5f707a; --accent: #1f6f8b; --accent-soft: #d3e7ee;
+  --good: #2e9a5b; --warn: #d39b1c; --bad: #d1493f; --burn: #c9d6dc; --intake: #1f6f8b;
+  --strain: #1f6f8b; --sleep: #5a8fc7; --st-deep: #2f5d8c; --st-rem: #5a8fc7; --st-light: #a9c6e3;
+  --font-body: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-num: "Space Grotesk", "SF Pro Display", "Segoe UI", system-ui, sans-serif;
+  --radius: 14px;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0f171c; --surface: #172229; --surface-2: #1f2d35; --line: #2a3a43;
+  --fg: #e6eef1; --muted: #8fa2ac; --accent: #5cb3cf; --accent-soft: #1d3a46;
+  --good: #4cc07c; --warn: #e5b13c; --bad: #ec6a5f; --burn: #34474f; --intake: #5cb3cf;
+  --strain: #5cb3cf; --sleep: #7ea7d6; --st-deep: #3d6fa3; --st-rem: #7ea7d6; --st-light: #3a5468; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #0f171c; --surface: #172229; --surface-2: #1f2d35; --line: #2a3a43;
+  --fg: #e6eef1; --muted: #8fa2ac; --accent: #5cb3cf; --accent-soft: #1d3a46;
+  --good: #4cc07c; --warn: #e5b13c; --bad: #ec6a5f; --burn: #34474f; --intake: #5cb3cf;
+  --strain: #5cb3cf; --sleep: #7ea7d6; --st-deep: #3d6fa3; --st-rem: #7ea7d6; --st-light: #3a5468; color-scheme: dark }
+
+* { box-sizing: border-box }
+body { background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 15px; line-height: 1.5 }
+.num { font-family: var(--font-num); font-variant-numeric: tabular-nums }
+button { font: inherit; color: inherit }
+button:focus-visible, .chip:focus-visible, .act-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+
+.app { display: flex; min-height: 100vh }
+.side { display: none }
+.main { flex: 1; min-width: 0; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 12px calc(84px + env(safe-area-inset-bottom, 0px)) }
+.demo-note { font-size: 12px; color: var(--muted); background: var(--surface-2); border-radius: 8px; padding: 6px 10px; margin-bottom: 12px }
+.page-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 4px 0 14px }
+.page-head h1 { font-size: 22px; margin: 0; text-wrap: balance }
+.page-head .sub { color: var(--muted); font-size: 13px }
+
+.grid { display: grid; gap: 12px; grid-template-columns: 1fr }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; min-width: 0 }
+.card h2 { font-size: 13px; font-weight: 500; color: var(--muted); letter-spacing: .04em; margin: 0 0 10px }
+
+/* 底部标签栏（手机） */
+.tabbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; display: grid; grid-template-columns: repeat(5, 1fr);
+  background: var(--surface); border-top: 1px solid var(--line);
+  padding: 6px max(8px, env(safe-area-inset-right, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px)) }
+.tab { border: 0; background: none; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 0; font-size: 12px; color: var(--muted); cursor: pointer; border-radius: 10px }
+.tab svg { width: 22px; height: 22px }
+.tab[aria-current="page"] { color: var(--accent); font-weight: 700 }
+
+/* 今日 */
+.recovery { display: flex; align-items: center; gap: 18px }
+.ring { position: relative; width: 132px; height: 132px; flex: none }
+.ring svg { width: 100%; height: 100% }
+.ring .val { position: absolute; inset: 0; display: grid; place-content: center; text-align: center }
+.ring .val b { font-family: var(--font-num); font-size: 36px; line-height: 1 }
+.ring .val span { font-size: 12px; color: var(--muted) }
+.ring .val b small { font-size: .5em; margin-left: 1px }
+.recovery > div:last-child { min-width: 0 }
+.recovery .sub { color: var(--muted); font-size: 13px; margin: 6px 0 0 }
+.advice { font-size: 15px; font-weight: 500 }
+.pill { display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 99px; font-weight: 500 }
+.pill.good { background: color-mix(in srgb, var(--good) 18%, transparent); color: var(--good) }
+.pill.warn { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn) }
+.pill.bad { background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--bad) }
+.metrics { display: grid; gap: 8px; margin-top: 14px }
+.metric { display: grid; grid-template-columns: 5.5em 1fr auto; align-items: baseline; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line) }
+.metric .k { color: var(--muted); font-size: 13px }
+.metric .v { font-family: var(--font-num); font-size: 18px }
+.metric .v small { font-size: 12px; color: var(--muted); font-family: var(--font-body) }
+.meter { height: 12px; background: var(--surface-2); border-radius: 99px; overflow: hidden; position: relative }
+.meter > i { position: absolute; inset: 0 auto 0 0; background: var(--accent); border-radius: 99px }
+.meter .target { position: absolute; top: -3px; bottom: -3px; border-inline: 2px solid var(--fg); opacity: .35 }
+.big { font-family: var(--font-num); font-size: 30px; font-weight: 600 }
+.row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap }
+.stages { display: flex; height: 16px; border-radius: 6px; overflow: hidden; margin: 8px 0 }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted) }
+.legend i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 5px; vertical-align: 0 }
+
+
+.rings { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-bottom: 12px; padding: 14px 8px }
+.ring-item { display: flex; flex-direction: column; align-items: center; gap: 6px; text-decoration: none; color: inherit; min-width: 0; border-radius: 12px; padding: 4px 0 }
+.rings .ring { width: 100%; max-width: 96px; height: auto; aspect-ratio: 1 / 1 }
+.rings .ring .val b { font-size: clamp(17px, 5.2vw, 26px) }
+.rings .ring .val span { display: none }
+.ring-name { font-size: 13px; color: var(--muted) }
+.style-btn { border: 1px solid var(--line); background: var(--surface); color: var(--fg); border-radius: 99px; padding: 2px 10px; font-size: 12px; cursor: pointer; margin-left: 6px }
+
+/* 趋势 */
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px }
+.seg { display: inline-flex; background: var(--surface-2); border-radius: 10px; padding: 3px }
+.seg button { border: 0; background: none; padding: 5px 12px; border-radius: 8px; cursor: pointer; font-size: 13px }
+.seg button[aria-pressed="true"] { background: var(--surface); font-weight: 700; box-shadow: 0 1px 2px rgb(0 0 0 / .08) }
+.chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none }
+.chip { flex: none; border: 1px solid var(--line); background: var(--surface); border-radius: 99px; padding: 6px 12px; font-size: 13px; cursor: pointer; white-space: nowrap }
+.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--surface) }
+.chart svg { width: 100%; height: auto; display: block }
+.chart text { fill: var(--muted); font-size: 11px; font-family: var(--font-num) }
+.stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 12px }
+.stat { background: var(--surface-2); border-radius: 10px; padding: 10px 12px }
+.stat .k { font-size: 12px; color: var(--muted) }
+.stat .v { font-family: var(--font-num); font-size: 20px; font-weight: 600 }
+.cal-head, .cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px }
+.cal-head { font-size: 11px; color: var(--muted); text-align: center; margin-bottom: 4px }
+.cell { aspect-ratio: 1 / 1; max-width: 100%; border-radius: 6px; background: var(--surface-2); padding: 3px; display: flex; flex-direction: column; justify-content: space-between; font-size: 10px; line-height: 1.15; overflow: hidden; min-width: 0 }
+.cell .d { color: var(--muted) }
+.cell.on { color: var(--surface) }
+.cell.on .d { color: inherit; opacity: .8 }
+.cell .t { font-family: var(--font-num); font-weight: 600; font-size: 11px }
+.cell.out { visibility: hidden }
+.cal.dense .cell .t, .cal.dense .cell .c { display: none }
+
+/* 饮食 */
+.meal { display: grid; grid-template-columns: 3.5em 1fr auto; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); align-items: baseline }
+.meal .k { color: var(--muted); font-size: 13px }
+.add { border: 1px dashed var(--accent); color: var(--accent); background: none; border-radius: 10px; padding: 6px 12px; cursor: pointer }
+.foods { display: flex; flex-wrap: wrap; gap: 6px }
+
+/* 运动 */
+.split { display: grid; gap: 12px; grid-template-columns: 1fr }
+.act-row { display: grid; grid-template-columns: 40px 1fr auto; gap: 12px; align-items: center; padding: 12px 4px; border-top: 1px solid var(--line); cursor: pointer; background: none; border-left: 0; border-right: 0; border-bottom: 0; width: 100%; text-align: left }
+.act-row:first-child { border-top: 0 }
+.act-row[aria-current="true"] { background: var(--accent-soft); border-radius: 10px }
+.act-ico { width: 40px; height: 40px; border-radius: 12px; display: grid; place-content: center; background: var(--accent-soft); color: var(--accent); font-size: 13px; font-weight: 700 }
+.act-meta { font-size: 12px; color: var(--muted) }
+.act-r { text-align: right; font-size: 13px }
+.month { font-size: 12px; color: var(--muted); margin: 14px 4px 2px }
+.kv { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px }
+.zone { display: grid; grid-template-columns: 3.2em 1fr 3.4em; gap: 8px; align-items: center; font-size: 12px; margin: 6px 0 }
+.back { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 0; margin-bottom: 8px }
+.detail-empty { color: var(--muted); text-align: center; padding: 40px 0 }
+
+/* 我的 */
+.set { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line) }
+.set:first-of-type { border-top: 0 }
+.set .k small { display: block; color: var(--muted); font-size: 12px }
+.toggle { width: 42px; height: 24px; border-radius: 99px; background: var(--accent); position: relative; flex: none }
+.toggle::after { content: ""; position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--surface) }
+.toggle.off { background: var(--line) }
+.toggle.off::after { right: auto; left: 3px }
+select { font: inherit; color: var(--fg); background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px }
+
+/* 电脑：左侧导航 + 多列 */
+@media (min-width: 900px) {
+  .tabbar { display: none }
+  .side { display: flex; flex-direction: column; gap: 4px; width: 210px; flex: none; position: sticky; top: env(safe-area-inset-top, 0px); height: 100vh; padding: 20px 12px; border-right: 1px solid var(--line); background: var(--surface) }
+  .brand { font-family: var(--font-num); font-weight: 700; font-size: 17px; padding: 4px 10px 16px }
+  .side .tab { flex-direction: row; justify-content: flex-start; gap: 10px; font-size: 15px; padding: 10px 12px }
+  .side .tab[aria-current="page"] { background: var(--accent-soft) }
+  .side .who { margin-top: auto; font-size: 13px; color: var(--muted); padding: 10px }
+  .main { padding-block: 24px 40px; padding-left: 32px; padding-right: max(32px, env(safe-area-inset-right, 0px)); max-width: 1280px }
+  .grid.today { grid-template-columns: 1fr 1fr }
+  .rings { padding: 20px 24px; gap: 16px }
+  .rings .ring { max-width: 130px }
+  .rings .ring .val b { font-size: 32px }
+  .ring-name { font-size: 14px }
+  .grid.trend { grid-template-columns: 2.2fr 1fr }
+  .stats { grid-template-columns: 1fr }
+  .grid.food { grid-template-columns: 1.4fr 1fr }
+  .split { grid-template-columns: minmax(320px, 1fr) 1.3fr; align-items: start }
+  .split .detail-card { position: sticky; top: 24px }
+  .back { display: none }
+  .grid.me { grid-template-columns: 1fr 1fr }
+  .cell { font-size: 11px }
+  .cell .t { font-size: 13px }
+}
+@media (max-width: 899px) {
+  .split.showing-detail .list-card { display: none }
+  .split:not(.showing-detail) .detail-card { display: none }
+}
+
+/* 风格二「暗夜」：近黑底 + 高饱和环色，不随系统浅色/深色变化 */
+:root[data-style="night"] {
+  --bg: #0b0e11; --surface: #161b20; --surface-2: #232a31; --line: #232a31;
+  --fg: #f2f5f7; --muted: #8b96a0; --accent: #3aa0ff; --accent-soft: #14263a;
+  --good: #2ee86b; --warn: #ffc53d; --bad: #ff4d4f; --burn: #2c353e; --intake: #3aa0ff;
+  --strain: #3aa0ff; --sleep: #9db7cf; --st-deep: #6c5ce7; --st-rem: #3aa0ff; --st-light: #4b5a68;
+  --radius: 18px; color-scheme: dark }
+:root[data-style="night"] .card { border-color: transparent }
+:root[data-style="night"] .card h2 { color: #c9d2da; font-weight: 700; letter-spacing: .14em }
+:root[data-style="night"] .ring-name { letter-spacing: .16em; font-weight: 700; color: var(--fg) }
+:root[data-style="night"] .rings { background: transparent; padding-inline: 0 }
+:root[data-style="night"] .tabbar { background: color-mix(in srgb, var(--surface) 92%, transparent); border-top-color: transparent }
+@media (prefers-reduced-motion: no-preference) { .ring circle.arc { transition: stroke-dashoffset .6s ease } }
+</style>
+
+<div class="app">
+  <nav class="side" aria-label="主导航">
+    <div class="brand">恢复看板</div>
+    <div id="sideTabs"></div>
+    <div class="who">演示账号：我（中国区）</div>
+  </nav>
+  <main class="main" id="main"></main>
+</div>
+<nav class="tabbar" id="tabbar" aria-label="主导航"></nav>
+
+<script>
+(() => {
+  // ---------- 示例数据（固定随机种子，每次打开都一样） ----------
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const TODAY = new Date(2026, 10, 21);
+  const N = 90;
+  const days = [];
+  let w = 66.8;
+  for (let i = N - 1; i >= 0; i--) {
+    const d = new Date(TODAY); d.setDate(d.getDate() - i);
+    const hrv = Math.round(52 + Math.sin(i / 6) * 4 + (rnd() - .5) * 10);
+    const rhr = Math.round(51 + (rnd() - .5) * 5 + (hrv < 48 ? 3 : 0));
+    const sleep = +(6.2 + rnd() * 2.1).toFixed(2);
+    const strain = +(5 + rnd() * 12).toFixed(1);
+    const burn = Math.round(2050 + strain * 38 + (rnd() - .5) * 120);
+    const logged = rnd() > .1;
+    const intake = logged ? Math.round(1450 + rnd() * 600) : null;
+    w += (intake ? (intake - burn) / 7700 : 0) + (rnd() - .5) * .45;
+    const rec = Math.max(8, Math.min(98, Math.round(55 + (hrv - 52) * 3.2 - (rhr - 51) * 4 + (sleep - 7) * 9)));
+    days.push({ d, hrv, rhr, sleep, strain, burn, intake, weight: +w.toFixed(1), rec });
+  }
+  // 今天的数据用确定值，与"今日"页一致
+  Object.assign(days[N - 1], { hrv: 49, rhr: 56, sleep: 6.58, strain: 9.2, rec: 41, intake: 1240, burn: 2180 });
+
+  const TYPES = { run: ["跑步", "跑"], ride: ["骑行", "骑"], strength: ["力量训练", "力"], hike: ["徒步", "徒"], swim: ["游泳", "游"] };
+  const acts = [];
+  days.forEach((x, i) => {
+    if (rnd() < .45) {
+      const t = ["run", "run", "ride", "strength", "hike", "swim"][Math.floor(rnd() * 6)];
+      const min = Math.round(25 + rnd() * 70);
+      const avg = Math.round(128 + rnd() * 30);
+      const dist = t === "strength" ? null : +(t === "ride" ? min * .42 : t === "swim" ? min * .035 : min * .17).toFixed(1);
+      const start = new Date(x.d); start.setHours(6 + Math.floor(rnd() * 14), Math.floor(rnd() * 60));
+      const z = [rnd() * 8 + 3, rnd() * 15 + 10, rnd() * 25 + 20, rnd() * 15 + 5, rnd() * 6].map(v => Math.round(v));
+      const zt = z.reduce((a, b) => a + b, 0);
+      acts.push({ id: i, type: t, start, min, dist, kcal: Math.round(min * (t === "strength" ? 6.5 : 9.5)), avg, max: avg + Math.round(15 + rnd() * 18),
+        ae: +(2 + rnd() * 2.4).toFixed(1), an: +(rnd() * 2.2).toFixed(1), strain: +(6 + min / 10 + rnd() * 3).toFixed(1),
+        zones: z.map(v => Math.round(v / zt * min)), device: rnd() > .3 ? "tactix Delta Solar" : "vivosmart 5" });
+    }
+  });
+  acts.reverse();
+
+  // ---------- 工具 ----------
+  const $ = (s, el = document) => el.querySelector(s);
+  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const md = d => `${d.getMonth() + 1}/${d.getDate()}`;
+  const WK = ["日", "一", "二", "三", "四", "五", "六"];
+  const hm = h => `${Math.floor(h)}h${String(Math.round((h % 1) * 60)).padStart(2, "0")}`;
+  const zone = r => r >= 67 ? "good" : r >= 34 ? "warn" : "bad";
+  const zoneText = { good: "恢复良好", warn: "一般", bad: "需要休息" };
+
+  // ---------- SVG 图表 ----------
+  const W = 640, H = 230, P = { l: 38, r: 12, t: 12, b: 26 };
+  function axis(min, max, ticks, fmt = v => v) {
+    let s = "";
+    ticks.forEach(v => {
+      const y = P.t + (H - P.t - P.b) * (1 - (v - min) / (max - min));
+      s += `<line x1="${P.l}" x2="${W - P.r}" y1="${y}" y2="${y}" stroke="${css("--line")}" stroke-width="1"/>`;
+      s += `<text x="${P.l - 6}" y="${y + 4}" text-anchor="end">${fmt(v)}</text>`;
+    });
+    return s;
+  }
+  function xLabels(list) {
+    const n = list.length, step = Math.ceil(n / 7);
+    return list.map((x, i) => (i % step === 0 || i === n - 1) && (n - 1 - i) % step === 0
+      ? `<text x="${xAt(i, n)}" y="${H - 6}" text-anchor="middle">${md(x.d)}</text>` : "").join("");
+  }
+  const xAt = (i, n) => P.l + (W - P.l - P.r) * ((i + .5) / n);
+  const yAt = (v, min, max) => P.t + (H - P.t - P.b) * (1 - (v - min) / (max - min));
+  const svg = inner => `<svg viewBox="0 0 ${W} ${H}" role="img">${inner}</svg>`;
+
+  function bars(list, key, min, max, ticks, color, fmt) {
+    const n = list.length, bw = Math.max(2, (W - P.l - P.r) / n * .62);
+    let s = axis(min, max, ticks, fmt);
+    list.forEach((x, i) => {
+      if (x[key] == null) return;
+      const y = yAt(x[key], min, max), c = typeof color === "function" ? color(x) : color;
+      s += `<rect x="${xAt(i, n) - bw / 2}" y="${y}" width="${bw}" height="${yAt(min, min, max) - y}" rx="${Math.min(3, bw / 2)}" fill="${c}"/>`;
+    });
+    return svg(s + xLabels(list));
+  }
+  function line(list, key, min, max, ticks, opts = {}) {
+    const n = list.length;
+    let s = axis(min, max, ticks);
+    if (opts.band) {
+      const [lo, hi] = opts.band;
+      s += `<rect x="${P.l}" y="${yAt(hi, min, max)}" width="${W - P.l - P.r}" height="${yAt(lo, min, max) - yAt(hi, min, max)}" fill="${css("--accent-soft")}" opacity=".8"/>`;
+      s += `<text x="${W - P.r - 4}" y="${yAt(hi, min, max) - 4}" text-anchor="end">基线 ${lo}–${hi}</text>`;
+    }
+    const pts = list.map((x, i) => `${xAt(i, n)},${yAt(x[key], min, max)}`).join(" ");
+    s += `<polyline points="${pts}" fill="none" stroke="${css("--accent")}" stroke-width="2.2" stroke-linejoin="round"/>`;
+    const last = list[n - 1];
+    s += `<circle cx="${xAt(n - 1, n)}" cy="${yAt(last[key], min, max)}" r="4.5" fill="${css("--accent")}"/>`;
+    return svg(s + xLabels(list));
+  }
+  function weightChart(list) {
+    const n = list.length, vs = list.map(x => x.weight);
+    const min = Math.floor(Math.min(...vs) - .5), max = Math.ceil(Math.max(...vs) + .5);
+    const ticks = []; for (let v = min; v <= max; v += Math.max(1, Math.round((max - min) / 4))) ticks.push(v);
+    let s = axis(min, max, ticks, v => v.toFixed(0));
+    let ema = list[0].weight; const e = [];
+    list.forEach(x => { ema = ema + (x.weight - ema) * (2 / 8); e.push(ema); });
+    list.forEach((x, i) => s += `<circle cx="${xAt(i, n)}" cy="${yAt(x.weight, min, max)}" r="${n > 40 ? 2 : 3.2}" fill="${css("--muted")}" opacity=".55"/>`);
+    s += `<polyline points="${e.map((v, i) => `${xAt(i, n)},${yAt(v, min, max)}`).join(" ")}" fill="none" stroke="${css("--accent")}" stroke-width="2.5"/>`;
+    return { svg: svg(s + xLabels(list)), first: e[0], last: e[n - 1] };
+  }
+  function kcalChart(list) {
+    const n = list.length, min = 0, max = 3000, cw = (W - P.l - P.r) / n;
+    let s = axis(min, max, [0, 1000, 2000, 3000], v => v ? v / 1000 + "k" : 0);
+    list.forEach((x, i) => {
+      const cx = xAt(i, n), bw = Math.max(2, cw * .7);
+      s += `<rect x="${cx - bw / 2}" y="${yAt(x.burn, min, max)}" width="${bw}" height="${yAt(0, min, max) - yAt(x.burn, min, max)}" rx="2" fill="${css("--burn")}"/>`;
+      if (x.intake != null) {
+        const iw = Math.max(1.5, bw * .45);
+        s += `<rect x="${cx - iw / 2}" y="${yAt(x.intake, min, max)}" width="${iw}" height="${yAt(0, min, max) - yAt(x.intake, min, max)}" rx="1.5" fill="${css("--intake")}"/>`;
+        if (n <= 7) s += `<text x="${cx}" y="${yAt(x.burn, min, max) - 5}" text-anchor="middle">${x.intake - x.burn}</text>`;
+      } else if (n <= 30) {
+        s += `<text x="${cx}" y="${yAt(0, min, max) - 6}" text-anchor="middle">漏记</text>`;
+      }
+    });
+    return svg(s + xLabels(list));
+  }
+
+  // ---------- 页面 ----------
+  const ICONS = {
+    today: '<path d="M12 3a9 9 0 1 0 9 9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="12" r="3.2" fill="currentColor"/>',
+    trend: '<path d="M3 17l5-6 4 3 7-9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+    food: '<path d="M7 3v8M5 3v5a2 2 0 0 0 4 0V3M7 11v10M16 3c-2 2-2 7 0 9v9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+    sport: '<circle cx="14" cy="4.5" r="2" fill="currentColor"/><path d="M6 21l4-6 3 2v4M8 11l3-3 3 3 3 1M11 8l-1 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+    me: '<circle cx="12" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M4 21c1-4 4.5-6 8-6s7 2 8 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>'
+  };
+  const PAGES = [["today", "今日"], ["trend", "趋势"], ["food", "饮食"], ["sport", "运动"], ["me", "我的"]];
+  const state = { page: "today", range: 30, chart: "rec", act: null };
+  try { const h = location.hash.slice(1); if (PAGES.some(p => p[0] === h)) state.page = h; } catch (e) {}
+
+  function nav() {
+    const html = PAGES.map(([k, t]) => `<button class="tab" data-page="${k}" ${state.page === k ? 'aria-current="page"' : ""}><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg>${t}</button>`).join("");
+    $("#tabbar").innerHTML = html; $("#sideTabs").innerHTML = html;
+  }
+
+  // 环形图：value / max 决定弧长；text 是圆心显示的数字
+  function ring(value, max, color, text, label) {
+    const C = 2 * Math.PI * 54, f = Math.max(0, Math.min(1, value / max));
+    return `<div class="ring">
+      <svg viewBox="0 0 132 132" aria-hidden="true"><circle cx="66" cy="66" r="54" fill="none" stroke="${css("--surface-2")}" stroke-width="12"/>
+      <circle class="arc" cx="66" cy="66" r="54" fill="none" stroke="${color}" stroke-width="12" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - f)}" transform="rotate(-90 66 66)"/></svg>
+      <div class="val"><b>${text}</b><span>${label}</span></div>
+    </div>`;
+  }
+
+  function today() {
+    const t = days[N - 1], z = zone(t.rec);
+    const base = { hrv: [46, 58], rhr: 51 };
+    const todayActs = acts.filter(x => x.start.toDateString() === TODAY.toDateString());
+    const shown = todayActs.length ? todayActs : [acts[0]];
+    const target = 1650, pct = Math.round(t.intake / target * 100), over = pct > 100;
+    const sleepCol = css("--sleep"), strainCol = css("--strain");
+    const item = (id, ringHtml, name) => `<a class="ring-item" href="#d-${id}" data-jump="d-${id}">${ringHtml}<span class="ring-name">${name}</span></a>`;
+    return `
+    <div class="page-head"><h1>今日</h1><span class="sub">11月21日 周六 · 最近同步 09:02</span></div>
+    <section class="card rings" aria-label="今日概览">
+      ${item("rec", ring(t.rec, 100, css("--" + z), `${t.rec}<small>%</small>`, ""), "恢复")}
+      ${item("strain", ring(t.strain, 21, strainCol, t.strain, ""), "负荷")}
+      ${item("sleep", ring(75, 100, sleepCol, "75", ""), "睡眠")}
+      ${item("kcal", ring(t.intake, target, css(over ? "--bad" : "--good"), `${pct}<small>%</small>`, ""), "热量")}
+    </section>
+    <div class="grid today">
+      <section class="card" id="d-rec">
+        <h2>恢复详情</h2>
+        <div class="row"><span class="pill ${z}">${zoneText[z]} · ${t.rec}%</span></div>
+        <p class="advice">HRV 低于基线、静息心率偏高，今天以轻松活动为主。</p>
+        <div class="metrics">
+          <div class="metric"><span class="k">夜间 HRV</span><span class="v">${t.hrv} <small>ms</small></span><span class="pill bad">低于基线 ${base.hrv[0]}–${base.hrv[1]}</span></div>
+          <div class="metric"><span class="k">静息心率</span><span class="v">${t.rhr} <small>bpm</small></span><span class="pill warn">比平时高 ${t.rhr - base.rhr}</span></div>
+          <div class="metric"><span class="k">呼吸频率</span><span class="v">14.6 <small>次/分</small></span><span class="pill good">正常</span></div>
+        </div>
+      </section>
+      <section class="card" id="d-strain">
+        <h2>负荷与今日运动</h2>
+        <div class="row"><span><span class="big">${t.strain}</span> <span class="sub">/ 21</span></span><span class="pill good">今日建议 8–11</span></div>
+        <div class="meter" style="margin:10px 0 4px"><i style="width:${t.strain / 21 * 100}%;background:${strainCol}"></i><span class="target" style="left:${8 / 21 * 100}%;width:${3 / 21 * 100}%"></span></div>
+        <div class="legend"><span>竖线范围 = 建议区间</span><span>日常活动 3.1 · 运动 ${(t.strain - 3.1).toFixed(1)}</span></div>
+        <div style="margin-top:8px">
+          ${shown.map(a => `<button class="act-row" data-goto-act="${a.id}"><span class="act-ico">${TYPES[a.type][1]}</span><span><b>${TYPES[a.type][0]}</b><br><span class="act-meta">${String(a.start.getHours()).padStart(2, "0")}:${String(a.start.getMinutes()).padStart(2, "0")} · ${a.min} 分钟 · ♥ ${a.avg}</span></span><span class="act-r"><span class="num">+${a.strain}</span><br><span class="act-meta">${a.kcal} kcal</span></span></button>`).join("")}
+        </div>
+      </section>
+      <section class="card" id="d-sleep">
+        <h2>昨晚睡眠</h2>
+        <div class="row"><span class="big">${hm(t.sleep)}</span><span class="pill warn">需要 7h50 · 睡眠分 75</span></div>
+        <p class="sub">入睡 23:42 · 起床 06:37 · 醒来 3 次</p>
+        <div class="stages">
+          <span style="flex:84;background:var(--st-deep)"></span><span style="flex:54;background:var(--st-rem)"></span><span style="flex:247;background:var(--st-light)"></span><span style="flex:20;background:var(--warn)"></span>
+        </div>
+        <div class="legend"><span><i style="background:var(--st-deep)"></i>深睡 1h24</span><span><i style="background:var(--st-rem)"></i>REM 0h54</span><span><i style="background:var(--st-light)"></i>浅睡 4h07</span><span><i style="background:var(--warn)"></i>清醒 20m</span></div>
+      </section>
+      <section class="card" id="d-kcal">
+        <h2>今日热量</h2>
+        <div><span class="big">${t.intake.toLocaleString()}</span> <span class="sub">/ ${target.toLocaleString()} kcal 已吃</span></div>
+        <span class="pill ${over ? "bad" : "good"}">${over ? "超出 " + (t.intake - target) : "还可以吃 " + (target - t.intake)} kcal</span>
+        <div class="metrics">
+          <div class="metric"><span class="k">消耗</span><span class="v">${t.burn.toLocaleString()} <small>kcal</small></span><span class="act-meta">基础 1,620 + 活动 560</span></div>
+          <div class="metric"><span class="k">热量缺口</span><span class="v">${t.intake - t.burn} <small>kcal</small></span><span class="pill good">目标 −500</span></div>
+        </div>
+      </section>
+    </div>`;
+  }
+
+  const CHARTS = [["rec", "恢复"], ["hrv", "HRV"], ["rhr", "静息心率"], ["sleep", "睡眠"], ["strain", "负荷"], ["kcal", "热量缺口"], ["weight", "体重"], ["freq", "运动频次"]];
+  function trend() {
+    const list = days.slice(-state.range);
+    let chart = "", stats = [], title = "";
+    const avg = k => list.filter(x => x[k] != null).reduce((a, x, _, arr) => a + x[k] / arr.length, 0);
+    switch (state.chart) {
+      case "rec": title = "每日恢复分"; chart = bars(list, "rec", 0, 100, [0, 33, 67, 100], x => css("--" + zone(x.rec)));
+        stats = [["平均恢复", Math.round(avg("rec")) + "%"], ["绿色天数", list.filter(x => x.rec >= 67).length + " 天"], ["红色天数", list.filter(x => x.rec < 34).length + " 天"]]; break;
+      case "hrv": title = "夜间 HRV（ms）与个人基线"; chart = line(list, "hrv", 30, 70, [30, 40, 50, 60, 70], { band: [46, 58] });
+        stats = [["平均", avg("hrv").toFixed(0) + " ms"], ["基线范围", "46–58 ms"], ["低于基线", list.filter(x => x.hrv < 46).length + " 天"]]; break;
+      case "rhr": title = "静息心率（bpm）"; chart = line(list, "rhr", 40, 65, [40, 45, 50, 55, 60, 65]);
+        stats = [["平均", avg("rhr").toFixed(0) + " bpm"], ["最低", Math.min(...list.map(x => x.rhr)) + " bpm"], ["最高", Math.max(...list.map(x => x.rhr)) + " bpm"]]; break;
+      case "sleep": title = "睡眠时长（小时）"; chart = bars(list, "sleep", 0, 10, [0, 4, 6, 8, 10], x => x.sleep >= 7 ? css("--accent") : css("--warn"), v => v + "h");
+        stats = [["平均", hm(avg("sleep"))], ["不足 7 小时", list.filter(x => x.sleep < 7).length + " 天"], ["累计睡眠债", hm(list.reduce((a, x) => a + Math.max(0, 7.8 - x.sleep), 0))]]; break;
+      case "strain": title = "每日负荷（0–21）"; chart = bars(list, "strain", 0, 21, [0, 7, 14, 21], css("--accent"));
+        stats = [["平均负荷", avg("strain").toFixed(1)], ["高负荷（≥14）", list.filter(x => x.strain >= 14).length + " 天"], ["最高", Math.max(...list.map(x => x.strain))]]; break;
+      case "kcal": {
+        title = "每日摄入、消耗与缺口（kcal）";
+        chart = kcalChart(list) + `<div class="legend" style="margin-top:8px"><span><i style="background:var(--burn)"></i>消耗（Garmin）</span><span><i style="background:var(--intake)"></i>摄入（手动记录）</span>${state.range <= 7 ? "<span>柱顶数字 = 当日缺口</span>" : ""}</div>`;
+        const lg = list.filter(x => x.intake != null), def = lg.reduce((a, x) => a + x.intake - x.burn, 0);
+        stats = [["平均摄入", Math.round(lg.reduce((a, x) => a + x.intake, 0) / lg.length)], ["平均消耗", Math.round(avg("burn"))], ["平均缺口", Math.round(def / lg.length)], ["理论减重", (def / 7700).toFixed(1) + " kg"], ["漏记", (list.length - lg.length) + " 天"]]; break; }
+      case "weight": {
+        title = "体重（kg）：圆点为每次称重，线为 7 天趋势"; const r = weightChart(list); chart = r.svg;
+        stats = [["当前趋势", r.last.toFixed(1) + " kg"], ["区间变化", (r.last - r.first > 0 ? "+" : "") + (r.last - r.first).toFixed(1) + " kg"], ["每周速度", ((r.last - r.first) / list.length * 7).toFixed(2) + " kg"]]; break; }
+      case "freq": {
+        title = "运动日历：每格显示时长和消耗";
+        const byDay = {}; acts.forEach(a => { const k = a.start.toDateString(); (byDay[k] ||= []).push(a); });
+        const start = new Date(list[0].d), pad = start.getDay();
+        let cells = ""; for (let i = 0; i < pad; i++) cells += `<div class="cell out"></div>`;
+        let n = 0, mins = 0, kcal = 0;
+        list.forEach(x => {
+          const a = byDay[x.d.toDateString()];
+          if (a) {
+            const m = a.reduce((s, y) => s + y.min, 0), k = a.reduce((s, y) => s + y.kcal, 0); n++; mins += m; kcal += k;
+            const op = .45 + Math.min(1, m / 90) * .55;
+            cells += `<div class="cell on" style="background:color-mix(in srgb, var(--accent) ${Math.round(op * 100)}%, var(--surface-2))" title="${md(x.d)} ${a.map(y => TYPES[y.type][0]).join("、")} ${m} 分钟 ${k} kcal"><span class="d">${x.d.getDate()}</span><span class="t">${m}′</span><span class="c">${k}</span></div>`;
+          } else cells += `<div class="cell"><span class="d">${x.d.getDate()}</span></div>`;
+        });
+        chart = `<div class="cal-head">${WK.map(d => `<span>${d}</span>`).join("")}</div><div class="cal ${list.length > 30 ? "dense" : ""}">${cells}</div>
+          <div class="legend" style="margin-top:8px"><span>格子颜色越深 = 运动时间越长</span>${list.length > 30 ? "<span>90 天视图只显示颜色，切到 7/30 天可看时长和卡路里</span>" : "<span>上：时长（分钟）　下：消耗（kcal）</span>"}</div>`;
+        stats = [["运动天数", `${n} / ${list.length} 天`], ["总时长", hm(mins / 60)], ["总消耗", kcal.toLocaleString() + " kcal"], ["每周平均", (n / list.length * 7).toFixed(1) + " 天"]]; break; }
+    }
+    return `
+    <div class="page-head"><h1>趋势</h1><span class="sub">示例数据</span></div>
+    <div class="toolbar">
+      <div class="seg" role="group" aria-label="时间范围">${[7, 30, 90].map(r => `<button data-range="${r}" aria-pressed="${state.range === r}">${r} 天</button>`).join("")}</div>
+    </div>
+    <div class="chips" role="group" aria-label="图表">${CHARTS.map(([k, t]) => `<button class="chip" data-chart="${k}" aria-pressed="${state.chart === k}">${t}</button>`).join("")}</div>
+    <div class="grid trend" style="margin-top:12px">
+      <section class="card chart"><h2>${title}</h2>${chart}</section>
+      <section class="card"><h2>${state.range} 天汇总</h2><div class="stats">${stats.map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("")}</div></section>
+    </div>`;
+  }
+
+  function food() {
+    const meals = [["早餐", "燕麦牛奶 + 鸡蛋 ×2", 380], ["午餐", "鸡胸肉沙拉、糙米饭半碗", 520], ["加餐", "苹果 1 个", 95], ["晚餐", null, null]];
+    const eaten = 995 + 245;
+    return `
+    <div class="page-head"><h1>饮食</h1><span class="sub">11月21日</span></div>
+    <div class="grid food">
+      <section class="card">
+        <h2>今日热量</h2>
+        <div class="row"><span>已吃 <span class="big">${eaten.toLocaleString()}</span> / 建议 1,650 kcal</span><span class="pill good">还可以吃 ${1650 - eaten}</span></div>
+        <div class="meter" style="margin:10px 0 6px"><i style="width:${eaten / 1650 * 100}%;background:var(--intake)"></i></div>
+        <div class="legend"><span>Garmin 估算消耗 2,180</span><span>当前缺口 −940</span><span>目标每周 −0.5 kg</span></div>
+        <div style="margin-top:12px">
+          ${meals.map(([k, f, c]) => `<div class="meal"><span class="k">${k}</span><span>${f || '<button class="add">＋ 记录晚餐</button>'}</span><span class="num">${c ? c + " kcal" : ""}</span></div>`).join("")}
+          <div class="meal"><span class="k">零食</span><span>拿铁（中杯）</span><span class="num">245 kcal</span></div>
+        </div>
+      </section>
+      <section class="card">
+        <h2>常用食物 · 点一下就记录</h2>
+        <div class="foods">${["米饭 1 碗 · 230", "鸡蛋 1 个 · 75", "苹果 · 95", "鸡胸肉 100g · 133", "全麦面包 1 片 · 80", "牛奶 250ml · 150", "拿铁中杯 · 245", "香蕉 · 105"].map(f => `<button class="chip">${f}</button>`).join("")}</div>
+        <h2 style="margin-top:18px">今天的体重</h2>
+        <div class="row"><span class="big">${days[N - 1].weight} <small style="font-size:14px">kg</small></span><button class="add">＋ 记录体重</button></div>
+        <span class="sub" style="color:var(--muted);font-size:13px">7 天趋势：本周 −0.4 kg</span>
+      </section>
+    </div>`;
+  }
+
+  function detail(a) {
+    if (!a) return `<div class="detail-empty">选择左侧的一条运动查看详情</div>`;
+    const names = ["热身", "轻松", "有氧", "乳酸阈", "最大"], cols = ["#8fb3c4", "#4f9bb8", css("--good"), css("--warn"), css("--bad")];
+    const tot = a.zones.reduce((x, y) => x + y, 0) || 1;
+    return `
+      <button class="back" data-back>← 返回列表</button>
+      <div class="row"><div><div style="font-size:20px;font-weight:700">${TYPES[a.type][0]}</div><div class="act-meta">${a.start.getFullYear()}年${a.start.getMonth() + 1}月${a.start.getDate()}日 周${WK[a.start.getDay()]} ${String(a.start.getHours()).padStart(2, "0")}:${String(a.start.getMinutes()).padStart(2, "0")} · ${a.device}</div></div><span class="pill good">负荷 +${a.strain}</span></div>
+      <div class="kv" style="margin-top:14px">
+        ${[["时长", a.min + " 分钟"], ["距离", a.dist != null ? a.dist + " km" : "—"], ["消耗", a.kcal + " kcal"], ["平均心率", a.avg + " bpm"], ["最大心率", a.max + " bpm"], ["训练效果", `有氧 ${a.ae} · 无氧 ${a.an}`]].map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v" style="font-size:17px">${v}</div></div>`).join("")}
+      </div>
+      <h2 style="margin-top:18px">心率区间</h2>
+      ${a.zones.map((m, i) => `<div class="zone"><span>${i + 1} ${names[i]}</span><div class="meter"><i style="width:${m / tot * 100}%;background:${cols[i]}"></i></div><span class="num" style="text-align:right">${m} 分</span></div>`).join("")}
+      <p class="act-meta" style="margin-top:14px">数据来自 Garmin 运动记录：时长、距离、消耗、心率、训练效果、心率区间。</p>`;
+  }
+  function sport() {
+    let html = "", mon = "";
+    acts.slice(0, 24).forEach(a => {
+      const m = `${a.start.getFullYear()}年${a.start.getMonth() + 1}月`;
+      if (m !== mon) { html += `<div class="month">${m}</div>`; mon = m; }
+      html += `<button class="act-row" data-act="${a.id}" ${state.act === a.id ? 'aria-current="true"' : ""}>
+        <span class="act-ico">${TYPES[a.type][1]}</span>
+        <span><b>${TYPES[a.type][0]}</b><br><span class="act-meta">${md(a.start)} 周${WK[a.start.getDay()]} · ${a.min} 分钟${a.dist != null ? " · " + a.dist + " km" : ""}</span></span>
+        <span class="act-r"><span class="num">${a.kcal}</span> kcal<br><span class="act-meta">♥ ${a.avg}</span></span></button>`;
+    });
+    const sel = acts.find(a => a.id === state.act);
+    const total = acts.filter(a => (TODAY - a.start) / 864e5 < 30);
+    return `
+    <div class="page-head"><h1>运动</h1><span class="sub">近 30 天 ${total.length} 次 · ${hm(total.reduce((s, a) => s + a.min, 0) / 60)}</span></div>
+    <div class="split ${sel ? "showing-detail" : ""}">
+      <section class="card list-card">${html}</section>
+      <section class="card detail-card">${detail(sel)}</section>
+    </div>`;
+  }
+
+  function me() {
+    const set = (k, sub, right) => `<div class="set"><span class="k">${k}<small>${sub}</small></span>${right}</div>`;
+    return `
+    <div class="page-head"><h1>我的</h1><span class="sub">演示账号：我</span></div>
+    <div class="grid me">
+      <section class="card"><h2>Garmin 账号</h2>
+        ${set("中国区 · tactix Delta Solar", "已连接 · 最近同步 今天 09:02 · 成功", '<span class="pill good">正常</span>')}
+        ${set("数据范围", "2025-11-21 起 · HRV 246 天 · 运动 88 条", '<button class="add">重新同步</button>')}
+      </section>
+      <section class="card"><h2>显示</h2>
+        ${set("界面风格", "清爽：跟随系统浅色/深色；暗夜：始终深色", `<select id="styleSel" data-style-select>${Object.entries(STYLES).map(([k, v]) => `<option value="${k}" ${curStyle() === k ? "selected" : ""}>${v}</option>`).join("")}</select>`)}
+        ${set("打开时默认显示", "每个人可以单独设置", '<select id="defaultPage"><option selected>今日</option><option>趋势</option><option>饮食</option><option>运动</option><option>我的</option></select>')}
+        ${set("饮食模块", "记录摄入、显示热量缺口", '<span class="toggle"></span>')}
+        ${set("恢复与负荷", "恢复分、HRV、负荷", '<span class="toggle"></span>')}
+      </section>
+      <section class="card"><h2>目标</h2>
+        ${set("目标体重", "当前趋势 " + days[N - 1].weight + " kg", '<span class="num">62.0 kg</span>')}
+        ${set("每周减重速度", "建议摄入会据此计算，最低不低于 1,200 kcal", '<span class="num">0.5 kg</span>')}
+      </section>
+      <section class="card"><h2>家庭成员</h2>
+        ${set("我", "中国区 · 恢复与负荷为主", '<span class="pill good">当前</span>')}
+        ${set("家人", "中国区 · Instinct 3 Tactical · 饮食与减重为主", '<span class="pill warn">待连接</span>')}
+      </section>
+    </div>`;
+  }
+
+  const STYLES = { clean: "清爽", night: "暗夜" };
+  function setStyle(v) {
+    if (v === "night") document.documentElement.setAttribute("data-style", "night");
+    else document.documentElement.removeAttribute("data-style");
+    try { localStorage.setItem("ui-style", v); } catch (_) {}
+  }
+  try { const v = localStorage.getItem("ui-style"); if (v === "night") document.documentElement.setAttribute("data-style", "night"); } catch (_) {}
+  const curStyle = () => document.documentElement.getAttribute("data-style") === "night" ? "night" : "clean";
+
+  const RENDER = { today, trend, food, sport, me };
+  function render() {
+    nav();
+    $("#main").innerHTML = `<div class="demo-note">界面样稿 · 全部为示例数据，不是真实健康数据 · 电脑上把窗口拉窄可以看到手机排版 · 当前风格：${STYLES[curStyle()]}<button class="style-btn" data-style-toggle>切换到${STYLES[curStyle() === "night" ? "clean" : "night"]}</button></div>` + RENDER[state.page]();
+  }
+  document.addEventListener("click", e => {
+    const t = e.target.closest("[data-page],[data-range],[data-chart],[data-act],[data-back],[data-style-toggle],[data-jump],[data-goto-act]");
+    if (!t) return;
+    if (t.hasAttribute("data-style-toggle")) { setStyle(curStyle() === "night" ? "clean" : "night"); return; }
+    if (t.dataset.jump) { e.preventDefault(); document.getElementById(t.dataset.jump)?.scrollIntoView({ behavior: "smooth", block: "start" }); return; }
+    if (t.dataset.gotoAct) { state.page = "sport"; state.act = +t.dataset.gotoAct; window.scrollTo(0, 0); render(); return; }
+    if (t.dataset.page) { state.page = t.dataset.page; try { history.replaceState(null, "", "#" + state.page); } catch (_) {} window.scrollTo(0, 0); }
+    if (t.dataset.range) state.range = +t.dataset.range;
+    if (t.dataset.chart) state.chart = t.dataset.chart;
+    if (t.dataset.act) state.act = +t.dataset.act;
+    if (t.hasAttribute("data-back")) state.act = null;
+    render();
+  });
+  document.addEventListener("change", e => { if (e.target.matches("[data-style-select]")) setStyle(e.target.value); });
+  window.addEventListener("hashchange", () => { const h = location.hash.slice(1); if (RENDER[h]) { state.page = h; render(); } });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", render);
+  new MutationObserver(render).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-style"] });
+  if (matchMedia("(min-width: 900px)").matches) state.act = acts[0].id;
+  render();
+})();
+</script>
