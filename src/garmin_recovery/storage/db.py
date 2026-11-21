@@ -6,6 +6,7 @@ import dataclasses
 import json
 import sqlite3
 from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -144,10 +145,42 @@ def rows_from_raw(kind: str, key: str, payload: Any, tz: str) -> list[parse.Row]
 class Store:
     def __init__(self, path: str | Path) -> None:
         # Web 服务在事件循环线程里串行访问；连接可能在别的线程创建（例如测试、CLI）
-        self.db = sqlite3.connect(str(path), check_same_thread=False)
+        self.db = sqlite3.connect(str(path), check_same_thread=False, timeout=30)
         self.db.row_factory = sqlite3.Row
+        # 网页、定时同步、手动同步、终端命令会同时访问：WAL 允许读写并发，写入冲突时最多等 30 秒
+        self.db.execute("PRAGMA busy_timeout=30000")
+        if str(path) != ":memory:":
+            self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
         self._last_fetch: datetime | None = None
+        self._tx_depth = 0
+
+    @contextmanager
+    def _tx(self) -> Iterator[None]:
+        """写事务：在 transaction() 里时不单独提交，由外层统一提交。"""
+        if self._tx_depth:
+            yield
+            return
+        with self.db:
+            yield
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """把多次写入合并为一个事务（批量导入用，大幅减少机械硬盘上的提交次数）。"""
+        if self._tx_depth:
+            self._tx_depth += 1
+            try:
+                yield
+            finally:
+                self._tx_depth -= 1
+            return
+        self._tx_depth = 1
+        try:
+            with self.db:
+                yield
+        finally:
+            self._tx_depth = 0
 
     def _fetch_ts(self) -> str:
         """raw_payload.fetched_at：微秒精度，并且在本连接内严格递增，保证"后抓取的胜出"。"""
@@ -164,7 +197,7 @@ class Store:
     ) -> int:
         if region not in ("cn", "global"):
             raise ValueError("region must be 'cn' or 'global'")
-        with self.db:
+        with self._tx():
             cur = self.db.execute(
                 "INSERT INTO garmin_account (name, region, timezone, tokenstore, created_at) "
                 "VALUES (?, ?, ?, ?, ?)",
@@ -191,7 +224,7 @@ class Store:
     # ------------------------------------------------------------ 原始数据
 
     def save_raw(self, account_id: int, kind: str, key: str, payload: Any) -> None:
-        with self.db:
+        with self._tx():
             self.db.execute(
                 "INSERT INTO raw_payload (account_id, kind, key, json, fetched_at) "
                 "VALUES (?, ?, ?, ?, ?) ON CONFLICT (account_id, kind, key) "
@@ -227,7 +260,7 @@ class Store:
         self.upsert(account_id, rows_from_raw(kind, key, payload, tz))
 
     def _delete_range(self, account_id: int, kind: str, start: date, end: date, tz: str) -> None:
-        with self.db:
+        with self._tx():
             if kind == "activities":
                 self.db.execute(
                     "DELETE FROM activity WHERE account_id = ? AND day >= ? AND day <= ?",
@@ -274,7 +307,7 @@ class Store:
     # ------------------------------------------------------------ 结构化数据
 
     def upsert(self, account_id: int, rows: Sequence[parse.Row]) -> None:
-        with self.db:
+        with self._tx():
             for r in rows:
                 table = ROW_TABLE[type(r)]
                 data = {f.name: _sql_value(getattr(r, f.name)) for f in dataclasses.fields(r)}
@@ -287,7 +320,7 @@ class Store:
 
     def delete_rows(self, account_id: int, rows: Sequence[parse.Row]) -> None:
         """按各表主键删除这些行（只删本账号的）。"""
-        with self.db:
+        with self._tx():
             for r in rows:
                 table = ROW_TABLE[type(r)]
                 cols = PK_COLS[table]
@@ -337,7 +370,7 @@ class Store:
         days_failed: int,
         error: str | None,
     ) -> None:
-        with self.db:
+        with self._tx():
             self.db.execute(
                 "INSERT INTO sync_log (account_id, started_at, finished_at, days_ok, "
                 "days_failed, error) VALUES (?, ?, ?, ?, ?, ?)",
@@ -349,7 +382,7 @@ class Store:
         acc = self.get_account_by_id(account_id)
         tz = acc.timezone if acc else "UTC"
         raws = list(self.iter_raw(account_id))
-        with self.db:
+        with self._tx():
             for table in DATA_TABLES:
                 self.db.execute(f"DELETE FROM {table} WHERE account_id = ?", (account_id,))  # noqa: S608
         for kind, key, payload in raws:

@@ -40,7 +40,6 @@
 - `next_at`：按 `SYNC_TIMES` 和 `TZ` 计算的下一次定时同步时间（UTC ISO 字符串）
 - 手动同步使用与定时同步相同的逻辑（`sync_all` 里单个账号的那部分：按账号时区算"今天"、认证失效写 sync_log）
 - 认证失效时 `last.error = "auth_expired"`，前端提示"需要重新登录 Garmin"（PR B 提供重新登录入口；PR A 中提示用终端 `login`）
-- 测试注入：`create_app(..., sync_source_factory=None, sync_times=None, sync_tz=None)`，未提供时使用生产默认值
 
 **前端**（"我的 → Garmin 账号"卡片）
 ```
@@ -56,10 +55,41 @@
 - `import_raw_dir` 每 200 个文件合并为一个事务；提供进度回调；CLI `import-raw` 每 100 个文件打印一次进度
 - 网页服务、定时同步、手动同步、终端命令同时访问数据库时，等待而不是 5 秒后报 `database is locked`
 
+### PR A 实现约定（2026-11-21，Lead 补充，测试依赖这些接口）
+- 新模块 `garmin_recovery.jobs`：
+  ```python
+  class SyncManager:
+      def __init__(self, db_path: Path | str, source_factory: Callable[[Account], DataSource], *,
+                   times: Sequence[time], tz: str, cooldown_s: int = 600,
+                   now: Callable[[], datetime] = ..., executor: Callable[[Callable[[], None]], None] = <后台线程>): ...
+      def status(self, account_id: int) -> dict        # GET /api/sync 的内容（不含 schedule 之外的其他账号信息）
+      def start_manual(self, account_id: int) -> Literal["started", "running", "cooldown"]
+      def run_scheduled(self) -> dict[str, SyncResult] # 定时任务调用：逐个账号同步，正在同步的账号跳过
+      def try_lock(self, account_id: int) -> bool / unlock(account_id)   # 补拉（PR B）也用这把锁
+  ```
+  - 每次后台任务用**自己的** `Store(db_path)` 连接；测试可传 `db_path=":memory:"` 以外的临时文件路径
+  - `executor` 供测试注入同步执行（`lambda fn: fn()`），默认用 daemon 线程
+  - 冷却只针对手动同步：上次**手动**同步开始后 `cooldown_s` 秒内再次请求返回 "cooldown"
+- `create_app(store, *, ..., sync_manager: SyncManager | None = None)`：为 None 时 /api/sync 的 GET 仍返回 schedule 等（按 `SYNC_TIMES`、`TZ` 环境变量），POST 返回 503 `sync_unavailable`；
+  `run` 命令创建一个 SyncManager，同时交给 create_app 和调度线程使用（调度线程的任务改为 `manager.run_scheduled()` 后备份）
+- Store：连接后执行 `PRAGMA journal_mode=WAL`、`PRAGMA busy_timeout=30000`、`PRAGMA synchronous=NORMAL`（`:memory:` 不支持 WAL 时忽略）；
+  `sqlite3.connect(..., timeout=30)`
+- `import_raw_dir(store, account_id, path, *, progress: Callable[[int, int], None] | None = None, batch: int = 200) -> int`：
+  progress(已导入数, 总数) 至少在每批结束和全部完成时调用；结果与原来逐个导入完全一致
+
+### PR A 规格缺口决议（2026-11-21，Tester 提出，Lead 决定）
+1. SyncManager 增加 `sleep: Callable[[float], None] = time.sleep` 参数，传给 sync_account（测试注入，不真的等待）
+2. `next_at` 按同步计划的时区（`TZ`）计算，`timezone` 字段即该时区（已更正验收标准）
+3. 冷却从手动同步**开始**时起算 600 秒（已更正验收标准）
+4. 同时满足"同步中"和"冷却中"时，返回 "running"（409）
+5. 只保留 `sync_manager` 一种注入方式（已删除 `sync_source_factory` 等写法）
+6. source_factory 抛出认证以外的异常时：记日志（只记异常类型）、写 sync_log（error = `source_error`）、释放锁，不向外抛
+7. 定时任务跳过正在同步的账号时，记一条 warning 日志：`sync skipped: account <内部名> busy`
+
 ### PR A 验收标准
 - [ ] 手机宽度 + 模拟 `safe-area-inset-top: 47px` 时，今日页日期切换按钮的顶部位于 47px 以下（Playwright 冒烟测试，不进 CI）
-- [ ] GET /api/sync：字段齐全；`next_at` 在当天还有时刻时为当天、否则为次日（按账号所在 TZ）；只返回本人账号的 last
-- [ ] POST /api/sync：首次 202；同步进行中 409；手动同步完成后 10 分钟内 429，10 分钟后可再次同步；冷却只针对手动同步
+- [ ] GET /api/sync：字段齐全；`next_at` 在当天还有时刻时为当天、否则为次日（按同步计划的时区 `TZ`，与调度器一致）；只返回本人账号的 last
+- [ ] POST /api/sync：首次 202；同步进行中 409；手动同步**开始**后 10 分钟内 429，10 分钟后可再次同步；冷却只针对手动同步
 - [ ] 手动同步与定时同步互斥：持锁期间定时任务跳过该账号，不会同时运行
 - [ ] 手动同步只同步本人账号；未登录 401
 - [ ] 手动同步遇到认证失效：写 sync_log（error = auth_expired），GET /api/sync 反映出来
@@ -85,6 +115,14 @@
    - 已绑定过：Garmin 用户 ID **必须相同**，否则返回 409 `different_garmin_user`，丢弃临时 token，原绑定不变
 4. 成功后自动"测试连接"，显示 Garmin 昵称和设备名称
 5. 提示"是否补拉历史数据"（30 / 90 / 365 天），后台运行，显示进度
+
+**已有数据的老账号（Codex 审查 PR #22，P1）**
+终端时代创建的账号（如 `me`）没有 `garmin_user_id`。网页第一次登录时**不能**因为字段为空就当成首次绑定：
+- 先从该账号已保存的原始资料（raw_payload 中 kind = `profile` 或 `devices`）里读取原来的 Garmin 身份（用户 ID），
+  与这次登录得到的身份比对：相同 → 保存 `garmin_user_id` 并更新 token；不同 → 409 `different_garmin_user`，不覆盖
+- 账号已有任何健康数据、但从原始资料里读不出身份时 → 409 `identity_unverifiable`，不覆盖；
+  提示管理员在终端用 `garmin-recovery login <账号>` 重新登录（终端登录成功后会补写 `garmin_user_id`）
+- 账号没有任何数据时，才按"首次绑定"处理
 
 **API**
 | 方法 | 路径 | 说明 |
@@ -133,6 +171,9 @@
 - [ ] 绑定成功：保存 token 和 garmin_user_id；GET /api/garmin 显示已绑定、昵称、设备
 - [ ] 验证码流程：mfa_required → 正确验证码成功；错误验证码 mfa_failed；login_id 5 分钟后失效；别的网页用户拿 login_id 无效
 - [ ] 重新登录为**不同**的 Garmin 用户：409，原 token 和 garmin_user_id 不变
+- [ ] 老账号（已有数据、没有 garmin_user_id）：raw profile 中的身份与登录身份相同 → 绑定成功并补写 garmin_user_id；不同 → 409，token 不变；
+      raw 中读不出身份 → 409 identity_unverifiable，token 不变
+- [ ] 终端 `login` 成功后补写 garmin_user_id
 - [ ] Garmin 登录 10 分钟内第 4 次返回 429
 - [ ] 密码不出现在数据库、日志、响应中；Garmin 原始错误消息不出现在响应中
 - [ ] 有数据后修改区域 422 region_locked
