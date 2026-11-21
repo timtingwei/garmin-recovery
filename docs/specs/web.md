@@ -15,6 +15,14 @@
 - 饮食记录和体重录入的接口与交互放在 nutrition-weight 规格（本规格只放饮食页的外壳和导航）
 - 不做 HTTPS：部署在家庭局域网，用 http://192.168.88.252:<端口> 访问（ADR-005）
 
+## 与 nutrition-weight 的范围划分（2026-11-21，Lead 决定）
+web 先于 nutrition-weight 开发。为了让每个 PR 都能独立测试：
+- **本 PR 不包含**：趋势的 `kcal`、`weight` 两种 metric，今日页的热量环和热量卡片，饮食页的内容
+- 本 PR 中：`/api/trends?metric=kcal|weight` 返回 422（`metric_not_available`）；`/api/today` 的 `energy` 字段为 null；
+  前端在这三处显示"饮食功能即将上线"
+- nutrition-weight PR 负责补上这三处，并把对应的验收标准一起完成
+- 本规格中 kcal、weight 相关的验收标准移到 nutrition-weight 验收
+
 ## 用户与登录
 - **网页用户**和 **Garmin 账号**分开：`web_user` 表关联一个 `garmin_account`（ADR-003）
 - 管理员命令：
