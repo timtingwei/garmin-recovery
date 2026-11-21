@@ -10,6 +10,23 @@ export function defaultMeal() {
   return h < 10 ? "breakfast" : h < 15 ? "lunch" : h < 21 ? "dinner" : "snack";
 }
 
+// 修改一条已有记录：餐别、份数、卡路里（PATCH）。只改份数时服务器按比例换算卡路里
+function editor(f, x) {
+  const opts = [...new Set([0.5, 1, 1.5, 2, x.servings])].sort((a, b) => a - b)
+    .map((v) => `<option value="${v}" ${v === x.servings ? "selected" : ""}>${v} 份</option>`).join("");
+  return `<div class="edit-log">
+    <b>${esc(x.name)}</b>
+    <div class="seg" role="group" aria-label="餐别">${Object.entries(MEAL_NAMES).map(([m, n]) => `<button type="button" data-edit-meal="${m}" aria-pressed="${(f.editMeal || x.meal) === m}">${n}</button>`).join("")}</div>
+    <div class="row" style="flex-wrap:nowrap;gap:8px">
+      <select id="editServings" aria-label="份数">${opts}</select>
+      <input id="editKcal" type="number" inputmode="numeric" min="0" max="10000" value="${Math.round(x.kcal)}" data-orig="${Math.round(x.kcal)}" aria-label="卡路里" style="flex:1;min-width:0">
+      <span class="act-meta">kcal</span>
+    </div>
+    <p class="act-meta">只改份数时，卡路里会按比例自动换算</p>
+    <div class="row" style="justify-content:flex-start;gap:8px"><button class="add" data-save-log="${x.id}">保存</button><button class="more" style="width:auto;margin:0;padding:6px 14px" data-cancel-edit>取消</button></div>
+  </div>`;
+}
+
 export function render(state, data) {
   const f = state.food, e = data.energy, over = e.status === "over";
   const days = [...Array(7)].map((_, i) => {
@@ -22,8 +39,8 @@ export function render(state, data) {
     ? `<p class="reason">今天还没有记录${missing.map((m) => MEAL_NAMES[m]).join("、")}</p>` : "";
 
   const meals = Object.entries(MEAL_NAMES).map(([m, name]) => {
-    const rows = data.logs.filter((x) => x.meal === m).map((x) => `
-      <div class="meal"><span class="k"></span><span>${esc(x.name)}${x.servings !== 1 ? ` <span class="act-meta">× ${x.servings}</span>` : ""}</span>
+    const rows = data.logs.filter((x) => x.meal === m).map((x) => f.editing === x.id ? editor(f, x) : `
+      <div class="meal"><span class="k"></span><button class="link" data-edit-log="${x.id}" title="点击修改">${esc(x.name)}${x.servings !== 1 ? ` <span class="act-meta">× ${x.servings}</span>` : ""}</button>
         <span class="num">${round(x.kcal)} kcal <button class="x" data-del-log="${x.id}" aria-label="删除">×</button></span></div>`).join("");
     return `<div class="meal"><span class="k">${name}</span><span class="act-meta">${e.meals[m].count ? "" : "还没有记录"}</span><span class="num">${e.meals[m].count ? round(e.meals[m].kcal) + " kcal" : ""}</span></div>${rows}`;
   }).join("");
@@ -58,7 +75,7 @@ export function render(state, data) {
         <div class="err" id="logErr"></div>
         <button type="submit" class="primary">记录到${MEAL_NAMES[f.meal]}</button>
       </form>
-      <h2 style="margin-top:16px">常用食物 · 点一下记到${MEAL_NAMES[f.meal]}</h2>
+      <h2 style="margin-top:16px">常用食物 · 点一下记到${MEAL_NAMES[f.meal]}（份数用上面选的）</h2>
       <div class="foods">${items}</div>
       <h2 style="margin-top:18px">记录体重</h2>
       <form class="row" id="weightForm" style="flex-wrap:nowrap;gap:8px">
