@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
@@ -219,19 +220,15 @@ def _remove_dir(path: str) -> None:
 
 
 def _replace_dir(src: str, dst: str) -> None:
-    """用临时目录替换正式 token 目录：旧目录先改名，换好后再删除。"""
-    old = f"{dst}.old-{secrets.token_hex(4)}"
-    had_old = os.path.exists(dst)
-    if had_old:
-        os.replace(dst, old)
-    try:
-        os.replace(src, dst)
-    except OSError:
-        if had_old:
-            os.replace(old, dst)
-        raise
-    if had_old:
-        _remove_dir(old)
+    """把临时目录里的 token 文件逐个原子替换到正式目录（Codex PR 26）。
+
+    正式目录始终存在，同步线程读到的要么是旧 token、要么是新 token；
+    进程中途被终止时只会留下临时目录，正式 token 不会丢。"""
+    Path(dst).mkdir(parents=True, exist_ok=True)
+    for f in sorted(Path(src).iterdir()):
+        if f.is_file():
+            os.replace(f, Path(dst) / f.name)
+    _remove_dir(src)
 
 
 def _jsonable(obj: Any) -> Any:
@@ -257,6 +254,15 @@ def create_app(
     users = UserStore(store)
     limiter = LoginLimiter(clock)
     app = FastAPI(title="garmin-recovery", docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError) -> Response:
+        """请求校验失败：只返回出错的位置和类型，不回显用户输入（可能含密码）（Codex PR 26）。"""
+        errors = [
+            {"loc": list(e.get("loc", ())), "type": e.get("type"), "msg": e.get("msg")}
+            for e in exc.errors()
+        ]
+        return JSONResponse({"detail": errors}, status_code=422)
 
     # ------------------------------------------------------------ 认证中间件
     @app.middleware("http")

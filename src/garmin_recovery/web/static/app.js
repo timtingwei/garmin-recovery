@@ -210,7 +210,8 @@ const ui = () => state.ui;
 async function uiAction(fn, errKey, form) {
   const gen = state.gen, btn = form?.querySelector("button[type=submit]"), label = btn?.textContent;
   if (btn) { btn.disabled = true; btn.textContent = "请稍候…"; }
-  try { await fn(); }
+  // fn(gen)：每个异步结果都用 fresh(gen, …) 包一层，换了用户就丢弃，不写进新用户的状态（Codex PR 26）
+  try { await fn(gen); }
   catch (e) {
     if (e instanceof AuthError || e instanceof Stale) return handle(e);
     if (gen !== state.gen) return;
@@ -222,8 +223,9 @@ async function uiAction(fn, errKey, form) {
       return;
     }
   }
+  if (gen !== state.gen) return;
   ui().busy = false;
-  if (gen === state.gen && state.page === "me") render();
+  if (state.page === "me") render();
 }
 async function bindDone(res) {
   Object.assign(ui(), { garminForm: false, mfaId: null, garminErr: "", justBound: true,
@@ -236,8 +238,8 @@ function garminLogin(form) {
   const region = $("#gRegion")?.value;
   if (region) body.region = region;
   ui().garminErr = "";
-  return uiAction(async () => {
-    const res = await api.garminLogin(body);
+  return uiAction(async (gen) => {
+    const res = await fresh(gen, api.garminLogin(body));
     if (res.status === "mfa_required") { ui().mfaId = res.login_id; return; }
     await bindDone(res);
   }, "garminErr", form);
@@ -245,31 +247,31 @@ function garminLogin(form) {
 function garminMfa(form) {
   const code = $("#mfaCode").value.trim();
   ui().garminErr = "";
-  return uiAction(async () => {
-    try { await bindDone(await api.garminMfa(ui().mfaId, code)); }
+  return uiAction(async (gen) => {
+    try { await bindDone(await fresh(gen, api.garminMfa(ui().mfaId, code))); }
     catch (e) { if (e.message === "login_expired") { ui().mfaId = null; e.rerender = true; } throw e; }
   }, "garminErr", form);
 }
 function garminTest() {
   ui().busy = true; ui().testMsg = "正在连接 Garmin…"; render();
-  return uiAction(async () => {
-    const res = await api.garminTest();
+  return uiAction(async (gen) => {
+    const res = await fresh(gen, api.garminTest());
     ui().testMsg = res.ok ? `连接正常：${[res.display_name, ...(res.devices || [])].filter(Boolean).join(" · ")}` : "Garmin 登录已失效，请重新登录";
-    state.garmin = await api.garmin();
+    state.garmin = await fresh(gen, api.garmin());
   }, "testMsg");
 }
 function startBackfill() {
   const days = +$("#bfDays").value;
-  return uiAction(async () => {
-    state.backfill = await api.backfill(days);
+  return uiAction(async (gen) => {
+    state.backfill = await fresh(gen, api.backfill(days));
     ui().justBound = false;
     scheduleSyncRefresh();
   }, "testMsg");
 }
 function addMember(form) {
   const body = { display_name: $("#mName").value, username: $("#mUser").value.trim(), password: $("#mPass").value };
-  return uiAction(async () => {
-    const m = await api.addMember(body);
+  return uiAction(async (gen) => {
+    const m = await fresh(gen, api.addMember(body));
     Object.assign(ui(), { memberForm: false, memberErr: "", memberMsg: `已添加 ${m.display_name}（用户名 ${m.username}）` });
     await go("me");
   }, "memberErr", form);
@@ -277,8 +279,8 @@ function addMember(form) {
 function changePassword(form) {
   const cur = $("#pwCur").value, n1 = $("#pwNew").value, n2 = $("#pwNew2").value;
   if (n1 !== n2) { $('[data-err="pwErr"]').textContent = "两次输入的新密码不一致"; return; }
-  return uiAction(async () => {
-    await api.changePassword(cur, n1);
+  return uiAction(async (gen) => {
+    await fresh(gen, api.changePassword(cur, n1));
     Object.assign(ui(), { pwForm: false, pwErr: "", pwMsg: "密码已修改，其他设备需要重新登录" });
   }, "pwErr", form);
 }
