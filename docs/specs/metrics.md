@@ -143,6 +143,11 @@ activities（当天运动列表，含各自负荷贡献）、burn_kcal（daily_s
 16. daily_summary / series 遇到不存在的账号时抛 ValueError
 17. sleep_need_hours 的 docstring 说明这是本项目自定的启发式规则（没有对应文献）
 
+### 审查修复第 1 轮（2026-11-21，Codex 在 PR #7 提出，Lead 决定）
+1. **跨午夜的运动**：计算某天负荷的拆分时，使用与该天（账号时区 0:00–24:00）**有时间重叠**的所有运动，
+   而不只是 activity.day 等于该天的运动。例如 23:30–01:30 的运动，在第二天 00:00–01:30 的采样点也计入这条运动。
+   daily_summary.activities 仍然只列出当天开始的运动；跨午夜运动在第二天的贡献只体现在 strain.activity_scores 里
+
 ## 验收标准
 - [ ] 基线：有效天数 13 天返回 None，14 天返回值；None 值被忽略；不包含当天
 - [ ] 基线：标准差低于下限时使用下限
