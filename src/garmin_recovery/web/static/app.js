@@ -22,6 +22,7 @@ const freshData = () => ({
   family: null,
   food: { day: null, cache: {}, meal: food.defaultMeal(), weightInfo: "", editing: null, editMeal: null, editDraft: null },
   goal: null,
+  sync: null,
 });
 const state = { me: null, page: "today", gen: 0, ...freshData() };
 // 登录、退出、会话失效时调用：清空上一个人的全部数据，并让还没返回的请求作废
@@ -93,6 +94,7 @@ async function load() {
   if (p === "sport" && !state.sport.loaded) await loadActivities(true);
   if (p === "me" && state.me.is_admin && !state.family) state.family = await fresh(gen, api.family());
   if ((p === "me" || p === "food") && !state.goal) state.goal = await fresh(gen, api.goal());
+  if (p === "me" && !state.sync) state.sync = await fresh(gen, api.syncStatus());
   if (p === "food") {
     if (!state.baseDay) {
       const t = await fresh(gen, api.today());
@@ -144,6 +146,23 @@ function handle(e) {
   else showError(e);
 }
 
+// 立即同步：启动后每 3 秒查一次状态，完成后清空数据缓存并刷新
+async function syncNow() {
+  const gen = state.gen;
+  try { await api.syncNow(); } catch (e) { if (!(e.status === 409 || e.status === 429)) return handle(e); }
+  for (;;) {
+    state.sync = await fresh(gen, api.syncStatus()).catch(handle);
+    if (!state.sync) return;
+    if (state.page === "me") render();
+    if (!state.sync.running) break;
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+  Object.assign(state, { todayCache: {}, baseDay: null }); state.trend.data = {};
+  state.sport = { items: [], more: false, selected: null, loaded: false };
+  state.food.cache = {};
+  if (state.page === "me") render();
+}
+
 // 读取"记录一餐"表单里选择的份数；自定义时弹窗输入。非法时提示并返回 null
 function readServings() {
   let v = $("#logServings")?.value ?? "1";
@@ -172,7 +191,7 @@ async function saveSetting(changes) {
 }
 
 document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-page],[data-range],[data-chart],[data-act],[data-back],[data-jump],[data-goto-act],[data-more],[data-toggle],[data-logout],[data-retry],[data-day-back],[data-meal],[data-add-item],[data-del-log],[data-incomplete],[data-goto-food],[data-edit-log],[data-edit-meal],[data-cancel-edit],[data-save-log]");
+  const t = e.target.closest("[data-page],[data-range],[data-chart],[data-act],[data-back],[data-jump],[data-goto-act],[data-more],[data-toggle],[data-logout],[data-retry],[data-day-back],[data-meal],[data-add-item],[data-del-log],[data-incomplete],[data-goto-food],[data-edit-log],[data-edit-meal],[data-cancel-edit],[data-save-log],[data-sync-now]");
   if (!t || !state.me) return;
   try {
     if (t.dataset.page) { window.scrollTo(0, 0); return go(t.dataset.page); }
@@ -217,6 +236,7 @@ document.addEventListener("click", async (e) => {
       return foodAction(() => api.setIncomplete(state.food.day, !cur.incomplete));
     }
     if (t.hasAttribute("data-goto-food")) return go("food");
+    if (t.hasAttribute("data-sync-now")) return syncNow();
   } catch (err) { handle(err); }
 });
 document.addEventListener("submit", (e) => {

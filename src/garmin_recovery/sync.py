@@ -199,21 +199,37 @@ def backfill_account(
     return _Runner(store, account_id, source, sleep).run(start, today, skip_existing_before=recent)
 
 
-def import_raw_dir(store: Store, account_id: int, path: Path) -> int:
-    """导入 scripts/backfill_raw.py 保存的目录（<kind>/<key>.json，meta/profile.json 等）。"""
-    n = 0
+def import_raw_dir(
+    store: Store,
+    account_id: int,
+    path: Path,
+    *,
+    progress: Callable[[int, int], None] | None = None,
+    batch: int = 200,
+) -> int:
+    """导入 scripts/backfill_raw.py 保存的目录（<kind>/<key>.json，meta/profile.json 等）。
+
+    按文件 mtime（相同时按相对路径）的先后导入；每 batch 个文件合并为一个事务，
+    progress(已导入数, 总数) 在每批结束和全部完成时调用。返回导入的文件数。"""
     root = Path(path)
     files = sorted(
-        root.glob("*/*.json"), key=lambda f: (f.stat().st_mtime_ns, f.relative_to(root).as_posix())
+        root.glob("*/*.json"),
+        key=lambda f: (f.stat().st_mtime_ns, f.relative_to(root).as_posix()),
     )
-    for f in files:  # 按抓取先后（mtime）导入，mtime 相同时按相对路径
-        kind, key = f.parent.name, f.stem
-        if kind == "meta":
-            kind, key = key, "latest"
-        payload = json.loads(f.read_text(encoding="utf-8"))
-        store.apply_raw(account_id, kind, key, payload)
-        n += 1
-    return n
+    total, done = len(files), 0
+    for start in range(0, total, max(1, batch)):
+        with store.transaction():
+            for f in files[start : start + max(1, batch)]:
+                kind, key = f.parent.name, f.stem
+                if kind == "meta":
+                    kind, key = key, "latest"
+                store.apply_raw(account_id, kind, key, json.loads(f.read_text(encoding="utf-8")))
+                done += 1
+        if progress:
+            progress(done, total)
+    if progress and total == 0:
+        progress(0, 0)
+    return done
 
 
 def log_auth_failure(store: Store, account_id: int) -> SyncResult:

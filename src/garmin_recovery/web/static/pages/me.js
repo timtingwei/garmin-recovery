@@ -4,6 +4,33 @@ const sel = (id, opts, cur) => `<select id="${id}" data-setting="${id}">${opts.m
 const toggle = (id, on) => `<button class="toggle ${on ? "" : "off"}" data-toggle="${id}" aria-pressed="${on}" aria-label="${id}"></button>`;
 const set = (k, sub, right) => `<div class="set"><span class="k">${k}<small>${sub}</small></span>${right}</div>`;
 
+const fmt = (iso) => {
+  if (!iso) return "—";
+  const d = new Date(iso), today = new Date();
+  const hm = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (d.toDateString() === today.toDateString()) return `今天 ${hm}`;
+  const tm = new Date(today); tm.setDate(today.getDate() + 1);
+  if (d.toDateString() === tm.toDateString()) return `明天 ${hm}`;
+  return `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+};
+const tzName = (tz) => ({ "Asia/Shanghai": "上海时间", UTC: "UTC" }[tz] || tz);
+
+function syncRows(sy) {
+  if (!sy) return '<p class="reason">同步状态加载中…</p>';
+  const last = sy.last;
+  const lastText = !last ? "还没同步过"
+    : last.error === "auth_expired" ? `${fmt(last.finished_at)} · Garmin 登录失效`
+    : last.error ? `${fmt(last.finished_at)} · 失败（${esc(last.error)}）`
+    : `${fmt(last.finished_at)} · 成功 ${last.days_ok} 天`;
+  const btn = sy.running ? '<button class="add" disabled>同步中…</button>'
+    : sy.cooldown_until ? `<button class="add" disabled>${fmt(sy.cooldown_until).replace(/^今天 /, "")} 后可再次同步</button>`
+    : '<button class="add" data-sync-now>立即同步</button>';
+  return `
+    <div class="set"><span class="k">自动同步<small>每天 ${sy.schedule.join("、")}（${tzName(sy.timezone)}）</small></span></div>
+    <div class="set"><span class="k">最近同步<small>${lastText}</small></span></div>
+    <div class="set"><span class="k">下次同步<small>${fmt(sy.next_at)}</small></span>${btn}</div>`;
+}
+
 export function render(state, family) {
   const me = state.me, s = me.settings, acc = me.account;
   const status = acc.auth_expired ? '<span class="pill bad">认证失效</span>' : acc.last_sync_error ? '<span class="pill warn">上次同步失败</span>' : acc.last_sync_at ? '<span class="pill good">正常</span>' : '<span class="pill warn">还没同步过</span>';
@@ -11,7 +38,8 @@ export function render(state, family) {
   <div class="page-head"><h1>我的</h1><span class="sub">${esc(s.display_name)}</span></div>
   <div class="grid me">
     <section class="card"><h2>Garmin 账号</h2>
-      ${set(acc.region === "cn" ? "中国区" : "国际区", `最近同步 ${acc.last_sync_at ? new Date(acc.last_sync_at).toLocaleString() : "—"}${acc.auth_expired ? " · 需要在服务器上重新运行 login" : ""}`, status)}
+      ${set(acc.region === "cn" ? "中国区" : "国际区", acc.auth_expired ? "Garmin 登录已失效，需要重新登录" : "", status)}
+      ${syncRows(state.sync)}
     </section>
     <section class="card"><h2>显示</h2>
       ${set("界面风格", "清爽：跟随系统浅色/深色；暗夜：始终深色", sel("style", [["clean", "清爽"], ["night", "暗夜"]], s.style))}

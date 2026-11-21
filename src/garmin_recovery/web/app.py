@@ -8,6 +8,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import os
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -18,9 +19,11 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 
+from garmin_recovery.jobs import SyncManager
 from garmin_recovery.nutrition.store import NutritionStore
 from garmin_recovery.report.daily import daily_summary
 from garmin_recovery.report.energy import energy_day, kcal_trend, weight_trend
+from garmin_recovery.scheduler import DEFAULT_TIMES, next_run, parse_times
 from garmin_recovery.storage.db import Store
 from garmin_recovery.sync import local_today
 from garmin_recovery.web import trends as trends_mod
@@ -117,7 +120,11 @@ def _parse_day(value: str) -> date:
 
 
 def create_app(
-    store: Store, *, cookie_secure: bool = False, now: Callable[[], datetime] | None = None
+    store: Store,
+    *,
+    cookie_secure: bool = False,
+    now: Callable[[], datetime] | None = None,
+    sync_manager: SyncManager | None = None,
 ) -> FastAPI:
     clock = now or (lambda: datetime.now(UTC))
     users = UserStore(store)
@@ -293,6 +300,42 @@ def create_app(
         body.update({"distance_m": None, "hr_zones": sorted(zones, key=lambda z: z["zone"]),
                      "strain": strain})  # fmt: skip
         return body
+
+    # ------------------------------------------------------------ 同步状态与手动同步
+    @app.get("/api/sync")
+    async def sync_status(request: Request) -> Any:
+        user = current(request)
+        if sync_manager is not None:
+            return sync_manager.status(user.account_id)
+        # 没有同步管理器（例如单独运行 serve）：只显示计划和最近一次结果
+        times = parse_times(os.getenv("SYNC_TIMES", DEFAULT_TIMES))
+        tz = os.getenv("TZ", "Asia/Shanghai")
+        logs = store.query(user.account_id, "sync_log")
+        last = logs[-1] if logs else None
+        keys = ("finished_at", "days_ok", "days_failed", "error")
+        return {
+            "schedule": [t.strftime("%H:%M") for t in times],
+            "timezone": tz,
+            "last": None if last is None else {k: last[k] for k in keys},
+            "next_at": next_run(clock(), times, tz).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "running": False,
+            "cooldown_until": None,
+        }
+
+    @app.post("/api/sync")
+    async def sync_now(request: Request) -> Any:
+        user = current(request)
+        if sync_manager is None:
+            return JSONResponse({"detail": "sync_unavailable"}, status_code=503)
+        result = sync_manager.start_manual(user.account_id)
+        if result == "running":
+            return JSONResponse({"detail": "sync_running", "running": True}, status_code=409)
+        if result == "cooldown":
+            st = sync_manager.status(user.account_id)
+            return JSONResponse(
+                {"detail": "sync_cooldown", "cooldown_until": st["cooldown_until"]}, status_code=429
+            )
+        return JSONResponse({"running": True}, status_code=202)
 
     # ------------------------------------------------------------ 饮食与体重
     nutrition = NutritionStore(store)

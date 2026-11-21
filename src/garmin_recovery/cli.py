@@ -163,7 +163,12 @@ def import_raw(name: str, path: Path) -> None:
     """导入 scripts/backfill_raw.py 保存的原始 JSON 目录。"""
     store = _store()
     acc = _need(store, name)
-    n = import_raw_dir(store, acc.id, path)
+
+    def show(done: int, total: int) -> None:
+        if total and (done % 100 == 0 or done == total):
+            typer.echo(f"  {done}/{total}")
+
+    n = import_raw_dir(store, acc.id, path, progress=show, batch=100)
     typer.echo(f"✓ {name}: 导入 {n} 个文件")
 
 
@@ -277,11 +282,14 @@ def run(
     """容器入口：Web 服务 + 后台定时同步（SYNC_TIMES，默认 09:00,21:00；时区 TZ）和每日备份。"""
     import os
     import threading
+    from datetime import date as _date
 
     import uvicorn
 
+    from garmin_recovery.backup import backup
     from garmin_recovery.ingest.garmin import GarminSource, default_tokenstore
-    from garmin_recovery.scheduler import DEFAULT_TIMES, parse_times, run_forever, scheduled_job
+    from garmin_recovery.jobs import SyncManager
+    from garmin_recovery.scheduler import DEFAULT_TIMES, parse_times, run_forever
     from garmin_recovery.web.app import create_app
 
     times = parse_times(os.getenv("SYNC_TIMES", DEFAULT_TIMES))
@@ -291,9 +299,16 @@ def run(
     def factory(acc: Account) -> GarminSource:
         return GarminSource(acc.region, acc.tokenstore or default_tokenstore(acc.name))
 
+    manager = SyncManager(path, factory, times=times, tz=tz)
+
     def job() -> None:
-        scheduled_job(Store(path), path, factory)  # 后台线程用自己的连接
+        # 定时任务：同步所有账号（正在手动同步的账号跳过），然后备份（同步出错也备份）
+        try:
+            manager.run_scheduled()
+        finally:
+            backup(path, path.parent / "backups", _date.today())
 
     threading.Thread(target=run_forever, args=(job, times, tz), daemon=True, name="sync").start()
     secure = os.getenv("WEB_COOKIE_SECURE", "0") == "1"
-    uvicorn.run(create_app(Store(path), cookie_secure=secure), host=host, port=port)
+    app_ = create_app(Store(path), cookie_secure=secure, sync_manager=manager)
+    uvicorn.run(app_, host=host, port=port)

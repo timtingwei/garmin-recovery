@@ -214,3 +214,7 @@ button.x:hover { color: var(--bad) }
 .edit-log { display: grid; gap: 8px; padding: 12px; margin: 6px 0; border-radius: 10px; background: var(--surface-2) }
 .edit-log select, .edit-log input { font: inherit; color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px }
 button.link { border: 0; background: none; padding: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; text-decoration: underline dotted var(--muted); text-underline-offset: 3px }
+
+.main { /* iPhone 刘海 / 灵动岛：顶部留出安全区（电脑上 env() 为 0，不受影响） */ padding-top: max(12px, calc(env(safe-area-inset-top, 0px) + 8px)) }
+.login { padding-top: env(safe-area-inset-top, 0px) }
+@media (min-width: 900px) { .main { padding-top: 24px } }

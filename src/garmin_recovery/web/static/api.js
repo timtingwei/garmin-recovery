@@ -30,6 +30,8 @@ export const api = {
     req("GET", `/api/activities?limit=${limit}` + (before ? `&before=${encodeURIComponent(before)}` : "")),
   activity: (id) => req("GET", `/api/activities/${encodeURIComponent(id)}`),
   family: () => req("GET", "/api/family/status"),
+  syncStatus: () => req("GET", "/api/sync"),
+  syncNow: () => req("POST", "/api/sync"),
   food: (date) => req("GET", "/api/food" + (date ? `?date=${date}` : "")),
   addLog: (body) => req("POST", "/api/food/log", body),
   patchLog: (id, body) => req("PATCH", `/api/food/log/${id}`, body),
