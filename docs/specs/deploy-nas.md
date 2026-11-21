@@ -102,6 +102,13 @@ services:
    Dockerfile 因此不再以 `USER app` 结尾（入口脚本需要 root 来修正权限）；以 app 身份运行由入口脚本保证。
    如果容器本身就以非 root 启动（例如用户在 compose 里指定了 user），入口脚本直接执行命令，不做任何修改
 
+## 审查修复第 2 轮（2026-11-21，Lead 自查）
+1. **容器终端里的命令以 root 运行**：Container Station 的终端默认是 root，`login`、`import-raw`、`account add`、`user add`、
+   `backfill`、`sync` 创建的 token 和数据库文件会属于 root，之后以 app 运行的定时同步读不了，自动同步失败。
+   改为：镜像设置环境变量 `GARMIN_RUN_AS=app`；CLI 启动时如果当前是 root 且设置了 `GARMIN_RUN_AS`，
+   就用 `setpriv` 切换为该用户后重新执行同一条命令（`os.execvp`）。没有设置该变量（开发环境）或已经是非 root 时，行为不变。
+   `run` 命令由入口脚本降权启动，不受影响
+
 ## 验收标准
 - [ ] `docker buildx build --platform linux/amd64` 成功
 - [ ] 应用进程以非 root 用户 app（uid 1000）运行（由入口脚本降权保证；入口脚本只在启动时短暂以 root 修正 /data 权限）

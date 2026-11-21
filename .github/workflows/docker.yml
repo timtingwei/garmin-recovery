@@ -74,5 +74,10 @@ jobs:
           test -f "$RUNNER_TEMP/data/garmin.db" && test -d "$RUNNER_TEMP/data/tokens" && test -d "$RUNNER_TEMP/data/backups"
           docker exec smoke sh -c 'ps -o user= -p 1 || cat /proc/1/status | grep -i uid'
           test "$(docker exec smoke sh -c 'stat -c %u /proc/1')" = "1000"
+          # 模拟 Container Station 终端：docker exec 默认是 root；命令应自动切换为 app
+          docker exec smoke garmin-recovery account add ci --region cn
+          docker exec smoke garmin-recovery status
+          test "$(stat -c %u "$RUNNER_TEMP/data/garmin.db")" = "1000"
+          find "$RUNNER_TEMP/data" ! -user 1000 -path "*garmin.db*" -print | (! grep .)
           docker logs smoke
           docker rm -f smoke

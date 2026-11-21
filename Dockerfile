@@ -4,7 +4,8 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PROJECT_ENVIRONMENT=/opt/venv \
     PATH="/opt/venv/bin:$PATH" \
-    GARMIN_DB_PATH=/data/garmin.db GARMIN_TOKEN_DIR=/data/tokens TZ=Asia/Shanghai
+    GARMIN_DB_PATH=/data/garmin.db GARMIN_TOKEN_DIR=/data/tokens TZ=Asia/Shanghai \
+    GARMIN_RUN_AS=app
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.9 /uv /usr/local/bin/uv
 
