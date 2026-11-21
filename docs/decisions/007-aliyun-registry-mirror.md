@@ -24,3 +24,8 @@ NAS 在中国大陆，从 ghcr.io 拉取镜像极慢（实测 15 分钟约 16%�
 ## 后果
 - 部署文档的镜像地址改为阿里云地址；ghcr.io 写为备选
 - GitHub Actions 运行在海外，推送到国内地域可能稍慢，但只影响 CI 时间，不影响 NAS
+
+## 补充（2026-11-21）
+第一次推送时阿里云个人版拒绝了 buildx 默认附带的构建证明清单
+（`denied: unknown manifest class for application/vnd.oci.empty.v1+json`）。
+构建步骤关闭 `provenance` 和 `sbom` 后，镜像本身不变，两处都能推送。

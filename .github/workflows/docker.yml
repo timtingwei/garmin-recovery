@@ -65,6 +65,9 @@ jobs:
         with:
           context: .
           platforms: linux/amd64
+          # 阿里云个人版不支持 OCI 构建证明清单（application/vnd.oci.empty.v1+json），推送会被拒绝
+          provenance: false
+          sbom: false
           push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           load: ${{ github.event_name == 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
