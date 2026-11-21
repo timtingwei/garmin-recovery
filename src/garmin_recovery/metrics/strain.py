@@ -40,7 +40,7 @@ def max_hr(
     if observed:
         return int(max(observed))
     if birth_year:
-        return round(208 - 0.7 * (today.year - birth_year))
+        return math.floor(208 - 0.7 * (today.year - birth_year) + 0.5)  # 四舍五入（half-up）
     return None
 
 
