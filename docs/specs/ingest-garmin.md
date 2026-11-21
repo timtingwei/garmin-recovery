@@ -181,6 +181,22 @@ def import_raw_dir(store, account_id, path: Path) -> int       # 返回导入的
 - 运动记录按 28 天一块拉取；运动心率区间已有 raw 的不重复请求
 - CLI（typer）只做参数解析，逻辑都在 sync.py 和 Store 里
 
+### 规格缺口决议（2026-11-21，Tester 提出，Lead 决定）
+1. dataclass 的 `day` 用 `datetime.date`；所有 `*_utc` 字段为字符串，格式 `YYYY-MM-DDTHH:MM:SSZ`
+2. `Account` 字段：`id, name, region, timezone, tokenstore`
+3. `query()` 返回 dict 列表，键 = 表字段；`start`/`end` 按 `day` 过滤且包含两端；
+   没有 `day` 列的表（hr_sample、weigh_in、profile、sync_log）忽略日期参数，返回该账号全部行
+4. `sync_account` / `backfill_account` 每次运行都写一行 sync_log（成功、失败、auth_expired 都写）
+5. 补拉范围是 `today-(N-1)` 到 `today`；已有 raw 的旧日期跳过，最近 3 天（today、today-1、today-2）总是重拉；
+   某一天任何每日数据（营养除外）抛出 RateLimited/AuthExpired 以外的异常，这一天算失败；`days_ok + days_failed` = 请求的天数
+6. **营养接口报错或为空不算失败**（营养是可选数据），只是不写 raw
+7. 数据库为空时 `sync_account` 拉取最近 7 天
+8. 非每日数据的 raw 命名：kind=`profile`/`devices` key=`latest`；kind=`activities`/`weigh_ins` key=`<开始日期>_<结束日期>`；
+   kind=`activity_hr_zones` key=运动 ID。`import_raw_dir` 返回导入的 .json 文件数（不含日志）
+9. 体重：解析不了的条目跳过，跳过的数量通过 logging 的 warning 输出；`weigh_in.source = "garmin"`
+10. `ProfileRow.updated_at` = 解析时的 UTC 时间
+11. .gitignore 增加 `.garminconnect*`（已加）
+
 ## 验收标准
 - [ ] 解析：给定 fixture JSON，正确解析出上表所有字段；字段缺失时存 NULL，不报错
 - [ ] 解析：HRV 的 status 有值但 lastNightAvg 为空时（实测出现过），当天 HRV 均值记为 NULL，status 照常保存

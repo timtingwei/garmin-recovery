@@ -2,7 +2,7 @@
 .env
 .env.*
 *.token
-.garminconnect/
+.garminconnect*
 .garth/
 
 # personal health data — never commit
