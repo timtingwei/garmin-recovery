@@ -94,7 +94,7 @@ async function load() {
   if (p === "sport" && !state.sport.loaded) await loadActivities(true);
   if (p === "me" && state.me.is_admin && !state.family) state.family = await fresh(gen, api.family());
   if ((p === "me" || p === "food") && !state.goal) state.goal = await fresh(gen, api.goal());
-  if (p === "me" && !state.sync) state.sync = await fresh(gen, api.syncStatus());
+  if (p === "me") { state.sync = await fresh(gen, api.syncStatus()); scheduleSyncRefresh(); }
   if (p === "food") {
     if (!state.baseDay) {
       const t = await fresh(gen, api.today());
@@ -146,6 +146,24 @@ function handle(e) {
   else showError(e);
 }
 
+// 同步状态自动刷新（Codex PR 24）：同步中每 5 秒查一次；冷却中到期时刷新，让按钮恢复可点
+let syncTimer = null;
+function scheduleSyncRefresh() {
+  clearTimeout(syncTimer);
+  const sy = state.sync;
+  if (!sy || state.page !== "me") return;
+  let wait = null;
+  if (sy.running) wait = 5000;
+  else if (sy.cooldown_until) wait = Math.max(1000, new Date(sy.cooldown_until) - Date.now() + 1000);
+  if (wait == null) return;
+  const gen = state.gen;
+  syncTimer = setTimeout(async () => {
+    if (state.page !== "me" || gen !== state.gen) return;
+    try { state.sync = await fresh(gen, api.syncStatus()); } catch (e) { return handle(e); }
+    render(); scheduleSyncRefresh();
+  }, wait);
+}
+
 // 立即同步：启动后每 3 秒查一次状态，完成后清空数据缓存并刷新
 async function syncNow() {
   const gen = state.gen;
@@ -160,7 +178,7 @@ async function syncNow() {
   Object.assign(state, { todayCache: {}, baseDay: null }); state.trend.data = {};
   state.sport = { items: [], more: false, selected: null, loaded: false };
   state.food.cache = {};
-  if (state.page === "me") render();
+  if (state.page === "me") { render(); scheduleSyncRefresh(); }
 }
 
 // 读取"记录一餐"表单里选择的份数；自定义时弹窗输入。非法时提示并返回 null

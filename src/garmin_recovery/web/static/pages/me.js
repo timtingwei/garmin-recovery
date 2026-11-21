@@ -21,6 +21,7 @@ function syncRows(sy) {
   const lastText = !last ? "还没同步过"
     : last.error === "auth_expired" ? `${fmt(last.finished_at)} · Garmin 登录失效`
     : last.error ? `${fmt(last.finished_at)} · 失败（${esc(last.error)}）`
+    : last.days_failed ? `${fmt(last.finished_at)} · 成功 ${last.days_ok} 天，<b style="color:var(--warn)">失败 ${last.days_failed} 天</b>`
     : `${fmt(last.finished_at)} · 成功 ${last.days_ok} 天`;
   const btn = sy.running ? '<button class="add" disabled>同步中…</button>'
     : sy.cooldown_until ? `<button class="add" disabled>${fmt(sy.cooldown_until).replace(/^今天 /, "")} 后可再次同步</button>`
