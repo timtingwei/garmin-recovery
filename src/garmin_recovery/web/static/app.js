@@ -153,7 +153,8 @@ async function go(page) {
   state.page = page;
   try { history.replaceState(null, "", "#" + page); } catch (_) {}
   render();
-  try { await load(); render(); } catch (e) { handle(e); }
+  // 加载期间用户已切到别的页面：不重绘（那一页由它自己的 go 负责）
+  try { await load(); if (state.page === page) render(); } catch (e) { handle(e); }
 }
 function handle(e) {
   if (e instanceof Stale) return;  // 换了用户，丢弃旧请求的结果
@@ -162,13 +163,10 @@ function handle(e) {
 }
 
 // 保存同步/补拉状态。补拉完成时间变了（不管是否一直停在"我的"页看着它完成）就清空健康数据缓存（Codex PR 26）
-// 返回 true 表示清空了缓存
 function setSyncStatus(sy, bf) {
   const prev = state.backfill;
   state.sync = sy; state.backfill = bf;
-  if (!(bf?.finished_at && bf.finished_at !== prev?.finished_at)) return false;
-  clearDataCaches();
-  return true;
+  if (bf?.finished_at && bf.finished_at !== prev?.finished_at) clearDataCaches();
 }
 
 // 只刷新"我的"页的同步/补拉区域；不在"我的"页时什么也不做
@@ -190,13 +188,12 @@ function scheduleSyncRefresh() {
   const gen = state.gen;
   syncTimer = setTimeout(async () => {
     if (state.page !== "me" || gen !== state.gen) return;
-    let cleared;
     try {
       const [sy, bf] = await fresh(gen, Promise.all([api.syncStatus(), api.backfillStatus()]));
-      cleared = setSyncStatus(sy, bf);
+      setSyncStatus(sy, bf);
     } catch (e) { return handle(e); }
-    // 响应回来前已经切到别的页面：缓存被清空就重新加载那一页（Codex PR 26），否则不动它
-    if (state.page !== "me") { if (cleared) go(state.page); return; }
+    // 响应回来前已经切到别的页面：不动它（缓存被清空时 clearDataCaches 已安排重新加载）
+    if (state.page !== "me") return;
     renderSyncArea(); scheduleSyncRefresh();
   }, wait);
 }
@@ -206,23 +203,26 @@ async function syncNow() {
   const gen = state.gen;
   try { await api.syncNow(); } catch (e) { if (!(e.status === 409 || e.status === 429)) return handle(e); }
   for (;;) {
-    state.sync = await fresh(gen, api.syncStatus()).catch(handle);
-    if (!state.sync) return;
+    let sy;
+    try { sy = await fresh(gen, api.syncStatus()); } catch (e) { return handle(e); }
+    state.sync = sy;
     if (state.page === "me") renderSyncArea();
-    if (!state.sync.running) break;
+    if (!sy.running) break;
     await new Promise((r) => setTimeout(r, 3000));
+    if (gen !== state.gen) return;
   }
+  // 当前在其他页面时由 clearDataCaches 重新加载（Codex PR 24/26）；"我的"页只刷新同步区域，保留正在填写的表单
   clearDataCaches();
-  if (gen !== state.gen) return;
-  if (state.page === "me") renderSyncArea();  // "我的"页没有健康数据，只刷新同步区域，保留正在填写的表单
-  else await go(state.page);  // 重新加载当前所在的页面（不管是否还在"我的"）（Codex PR 24）
+  renderSyncArea();
 }
 
 // 数据有变化（同步、补拉、绑定）：清空健康数据缓存，下次打开页面时重新加载
+// 当前停在健康数据页面时立即重新加载它（不管是哪条异步路径清空的缓存，都不会停在"加载中"）（Codex PR 26）
 function clearDataCaches() {
   Object.assign(state, { todayCache: {}, baseDay: null, todayDay: null }); state.trend.data = {};
   state.sport = { items: [], more: false, selected: null, loaded: false };
   state.food.cache = {};
+  if (state.me && state.page !== "me") { const gen = state.gen; setTimeout(() => { if (gen === state.gen && state.page !== "me") go(state.page); }); }
 }
 
 // ---------------------------------------------------------------- Garmin 绑定、家庭成员、改密码（PR B）
