@@ -173,19 +173,26 @@
 ```python
 @dataclass(frozen=True)
 class GarminIdentity:
-    user_id: str                 # Garmin 用户资料（get_user_profile）里的 id，转成字符串
-    display_name: str | None     # Garmin 昵称（full_name，空时用 display_name）
-    devices: list[str]           # 设备名称（productDisplayName）
+    user_id: str  # Garmin 用户资料（get_user_profile）里的 id，转成字符串
+    display_name: str | None  # Garmin 昵称（full_name，空时用 display_name）
+    devices: list[str]  # 设备名称（productDisplayName）
+
 
 class LoginError(Exception):
-    def __init__(self, code: Literal["invalid_credentials", "mfa_failed", "garmin_unavailable"]): ...
-    code: str                    # 异常消息只放 code，不带 Garmin 原始消息
+    def __init__(
+        self, code: Literal["invalid_credentials", "mfa_failed", "garmin_unavailable"]
+    ): ...
+
+    code: str  # 异常消息只放 code，不带 Garmin 原始消息
+
 
 class GarminLogin(Protocol):
     def login(self, region: str, username: str, password: str, tokenstore: str) -> object | None:
         """返回 None：登录完成，token 已写入 tokenstore 目录；返回非 None：需要验证码，返回值是暂存的登录状态"""
+
     def resume(self, region: str, mfa_state: object, code: str, tokenstore: str) -> None:
         """用验证码完成登录并把 token 写入 tokenstore；验证码错误抛 LoginError("mfa_failed")"""
+
     def identity(self, region: str, tokenstore: str) -> GarminIdentity:
         """用 tokenstore 里的 token 读取资料；token 无效抛 AuthExpired"""
 ```

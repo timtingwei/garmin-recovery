@@ -92,7 +92,13 @@ class _Runner:
         self.store_raw(kind, key, payload)
         return payload
 
-    def run(self, start: date, end: date, skip_existing_before: date | None) -> SyncResult:
+    def run(
+        self,
+        start: date,
+        end: date,
+        skip_existing_before: date | None,
+        progress: Callable[[int, int], None] | None = None,
+    ) -> SyncResult:
         """拉取 [start, end] 的全部数据。skip_existing_before 之前已有 raw 的每日数据不重复请求。"""
         started = _now()
         result = SyncResult(days_ok=0, days_failed=0)
@@ -100,6 +106,7 @@ class _Runner:
             self._fetch_meta()
             self._fetch_ranges(start, end)
             day = end
+            total, done = (end - start).days + 1, 0
             while day >= start:  # 从新到旧，先拿到最有用的近期数据
                 if self._fetch_day(day, skip_existing_before):
                     result.days_ok += 1
@@ -107,6 +114,9 @@ class _Runner:
                     result.days_failed += 1
                     result.failed_days.append(day)
                 day -= timedelta(days=1)
+                done += 1
+                if progress:
+                    progress(done, total)
         except _Stop as stop:
             result.error = str(stop.args[0])
         result.failed_days.sort()
@@ -190,13 +200,17 @@ def backfill_account(
     today: date,
     days: int,
     sleep: Sleep = time.sleep,
+    progress: Callable[[int, int], None] | None = None,
 ) -> SyncResult:
-    """补拉 today-(days-1) ~ today。已有 raw 的旧日期跳过（最近 3 天总是重拉），可中断续跑。"""
+    """补拉 today-(days-1) ~ today。已有 raw 的旧日期跳过（最近 3 天总是重拉），可中断续跑。
+    progress(已完成天数, 总天数) 在每处理完一天时调用。"""
     if days < 1:
         raise ValueError("days must be >= 1")
     start = today - timedelta(days=days - 1)
     recent = today - timedelta(days=RECENT_DAYS - 1)
-    return _Runner(store, account_id, source, sleep).run(start, today, skip_existing_before=recent)
+    return _Runner(store, account_id, source, sleep).run(
+        start, today, skip_existing_before=recent, progress=progress
+    )
 
 
 def import_raw_dir(

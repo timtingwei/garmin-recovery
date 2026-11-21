@@ -7,19 +7,21 @@ import json
 import sqlite3
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from garmin_recovery.ingest import parse
+from garmin_recovery.ingest.garmin_login import GarminIdentity
 from garmin_recovery.ingest.source import DAILY_KINDS
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS garmin_account (
     id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, region TEXT NOT NULL,
-    timezone TEXT NOT NULL, tokenstore TEXT, created_at TEXT NOT NULL);
+    timezone TEXT NOT NULL, tokenstore TEXT, created_at TEXT NOT NULL,
+    garmin_user_id TEXT, garmin_display_name TEXT, garmin_devices TEXT, bound_at TEXT);
 CREATE TABLE IF NOT EXISTS raw_payload (
     account_id INTEGER NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL,
     json TEXT NOT NULL, fetched_at TEXT NOT NULL, PRIMARY KEY (account_id, kind, key));
@@ -72,6 +74,7 @@ DATA_TABLES = (
     "daily_hrv", "daily_sleep", "daily_stats", "daily_nutrition", "weigh_in",
     "hr_sample", "activity", "activity_hr_zone", "profile",
 )  # fmt: skip
+GARMIN_ACCOUNT_NEW_COLS = ("garmin_user_id", "garmin_display_name", "garmin_devices", "bound_at")
 QUERYABLE = (*DATA_TABLES, "sync_log")
 DAY_TABLES = {"daily_hrv", "daily_sleep", "daily_stats", "daily_nutrition", "activity"}
 PK_COLS: dict[str, tuple[str, ...]] = {
@@ -115,6 +118,10 @@ class Account:
     region: str
     timezone: str
     tokenstore: str | None
+    garmin_user_id: str | None = None
+    garmin_display_name: str | None = None
+    garmin_devices: list[str] = field(default_factory=list)
+    bound_at: str | None = None
 
 
 def rows_from_raw(kind: str, key: str, payload: Any, tz: str) -> list[parse.Row]:
@@ -153,6 +160,7 @@ class Store:
             self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
+        self._migrate()
         self._last_fetch: datetime | None = None
         self._tx_depth = 0
 
@@ -190,6 +198,17 @@ class Store:
         self._last_fetch = now
         return now.isoformat(timespec="microseconds")
 
+    def _migrate(self) -> None:
+        """旧数据库自动加列（PR B）。终端时代已有的账号视为已绑定：bound_at = created_at。"""
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(garmin_account)")}
+        if "bound_at" in cols:
+            return
+        with self.db:
+            for col in GARMIN_ACCOUNT_NEW_COLS:
+                if col not in cols:
+                    self.db.execute(f"ALTER TABLE garmin_account ADD COLUMN {col} TEXT")
+            self.db.execute("UPDATE garmin_account SET bound_at = created_at")
+
     # ------------------------------------------------------------ 账号
 
     def add_account(
@@ -207,7 +226,64 @@ class Store:
         return cur.lastrowid
 
     def _account(self, row: sqlite3.Row) -> Account:
-        return Account(row["id"], row["name"], row["region"], row["timezone"], row["tokenstore"])
+        devices = json.loads(row["garmin_devices"]) if row["garmin_devices"] else []
+        return Account(
+            row["id"], row["name"], row["region"], row["timezone"], row["tokenstore"],
+            garmin_user_id=row["garmin_user_id"], garmin_display_name=row["garmin_display_name"],
+            garmin_devices=[str(d) for d in devices], bound_at=row["bound_at"],
+        )  # fmt: skip
+
+    def set_garmin_identity(self, account_id: int, identity: GarminIdentity, bound_at: str) -> None:
+        """保存 Garmin 身份（GarminIdentity：user_id、display_name、devices）并标记为已绑定。"""
+        with self._tx():
+            self.db.execute(
+                "UPDATE garmin_account SET garmin_user_id = ?, garmin_display_name = ?, "
+                "garmin_devices = ?, bound_at = ? WHERE id = ?",
+                (str(identity.user_id), identity.display_name,
+                 json.dumps(list(identity.devices), ensure_ascii=False), bound_at, account_id),
+            )  # fmt: skip
+
+    def set_region(self, account_id: int, region: str) -> None:
+        if region not in ("cn", "global"):
+            raise ValueError("region must be 'cn' or 'global'")
+        with self._tx():
+            self.db.execute(
+                "UPDATE garmin_account SET region = ? WHERE id = ?", (region, account_id)
+            )
+
+    def account_with_garmin_user(self, garmin_user_id: str) -> int | None:
+        row = self.db.execute(
+            "SELECT id FROM garmin_account WHERE garmin_user_id = ? ORDER BY id LIMIT 1",
+            (garmin_user_id,),
+        ).fetchone()
+        return None if row is None else int(row["id"])
+
+    def has_data(self, account_id: int) -> bool:
+        """该账号在 raw_payload 或任何数据表里有行。"""
+        for table in ("raw_payload", *DATA_TABLES):
+            row = self.db.execute(
+                f"SELECT 1 FROM {table} WHERE account_id = ? LIMIT 1",  # noqa: S608
+                (account_id,),
+            ).fetchone()
+            if row is not None:
+                return True
+        return False
+
+    def raw_garmin_user_id(self, account_id: int) -> str | None:
+        """从已保存的原始资料（kind=profile，key=latest）的 id 读取 Garmin 用户 ID；
+        没有、或不是正整数时返回 None。devices 原始数据里没有用户 ID，不使用。"""
+        row = self.db.execute(
+            "SELECT json FROM raw_payload WHERE account_id = ? AND kind = 'profile' "
+            "AND key = 'latest'",
+            (account_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        payload = json.loads(row["json"])
+        uid = payload.get("id") if isinstance(payload, dict) else None
+        if isinstance(uid, bool) or not isinstance(uid, int) or uid <= 0:
+            return None
+        return str(uid)
 
     def get_account(self, name: str) -> Account | None:
         row = self.db.execute("SELECT * FROM garmin_account WHERE name = ?", (name,)).fetchone()

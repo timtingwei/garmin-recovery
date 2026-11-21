@@ -23,7 +23,12 @@ const freshData = () => ({
   food: { day: null, cache: {}, meal: food.defaultMeal(), weightInfo: "", editing: null, editMeal: null, editDraft: null },
   goal: null,
   sync: null,
+  garmin: null, backfill: null, members: null,
+  ui: { garminForm: false, mfaId: null, busy: false, garminErr: "", testMsg: "", justBound: false,
+        memberForm: false, memberErr: "", memberMsg: "", pwForm: false, pwErr: "", pwMsg: "" },
 });
+const NEEDS_GARMIN = ["today", "trend", "sport"];
+const unboundHere = () => NEEDS_GARMIN.includes(state.page) && state.garmin && !state.garmin.bound;
 const state = { me: null, page: "today", gen: 0, ...freshData() };
 // 登录、退出、会话失效时调用：清空上一个人的全部数据，并让还没返回的请求作废
 function resetAccountState() {
@@ -79,6 +84,8 @@ function loginView(msg = "") {
 
 async function load() {
   const p = state.page, gen = state.gen;
+  if (!state.garmin || p === "me") state.garmin = await fresh(gen, api.garmin());
+  if (unboundHere()) return;  // 还没绑定：不加载健康数据，显示"去绑定"
   if (p === "today") {
     if (!state.baseDay) {
       const t = await fresh(gen, api.today());
@@ -92,9 +99,14 @@ async function load() {
     if (!data[key]) data[key] = await fresh(gen, api.trends(chart, range));
   }
   if (p === "sport" && !state.sport.loaded) await loadActivities(true);
-  if (p === "me" && state.me.is_admin && !state.family) state.family = await fresh(gen, api.family());
+  if (p === "me" && state.me.is_admin) {
+    [state.family, state.members] = await fresh(gen, Promise.all([api.family(), api.members()]));
+  }
   if ((p === "me" || p === "food") && !state.goal) state.goal = await fresh(gen, api.goal());
-  if (p === "me") { state.sync = await fresh(gen, api.syncStatus()); scheduleSyncRefresh(); }
+  if (p === "me" && state.garmin.bound) {
+    [state.sync, state.backfill] = await fresh(gen, Promise.all([api.syncStatus(), api.backfillStatus()]));
+    scheduleSyncRefresh();
+  }
   if (p === "food") {
     if (!state.baseDay) {
       const t = await fresh(gen, api.today());
@@ -123,12 +135,14 @@ function render() {
   const p = state.page;
   const loading = '<div class="loading">加载中…</div>';
   const t = state.todayCache[state.todayDay];
-  const html = p === "today" ? (t ? today.render(state, t) : loading)
+  const html = unboundHere() ? me.unbound()
+    : NEEDS_GARMIN.includes(p) && !state.garmin ? loading
+    : p === "today" ? (t ? today.render(state, t) : loading)
     : p === "sport" && !state.sport.loaded ? loading
     : p === "trend" ? trend.render(state, state.trend.data[`${state.trend.chart}:${state.trend.range}`])
     : p === "food" ? (state.food.cache[state.food.day] ? food.render(state, state.food.cache[state.food.day]) : loading)
     : p === "sport" ? sport.render(state)
-    : me.render(state, state.family);
+    : me.render(state);
   $("#main").innerHTML = html;
 }
 
@@ -153,13 +167,17 @@ function scheduleSyncRefresh() {
   const sy = state.sync;
   if (!sy || state.page !== "me") return;
   let wait = null;
-  if (sy.running) wait = 5000;
+  if (sy.running || state.backfill?.running) wait = 5000;
   else if (sy.cooldown_until) wait = Math.max(1000, new Date(sy.cooldown_until) - Date.now() + 1000);
   if (wait == null) return;
   const gen = state.gen;
   syncTimer = setTimeout(async () => {
     if (state.page !== "me" || gen !== state.gen) return;
-    try { state.sync = await fresh(gen, api.syncStatus()); } catch (e) { return handle(e); }
+    const wasBackfilling = state.backfill?.running;
+    try {
+      [state.sync, state.backfill] = await fresh(gen, Promise.all([api.syncStatus(), api.backfillStatus()]));
+    } catch (e) { return handle(e); }
+    if (wasBackfilling && !state.backfill.running) clearDataCaches();
     render(); scheduleSyncRefresh();
   }, wait);
 }
@@ -175,10 +193,94 @@ async function syncNow() {
     if (!state.sync.running) break;
     await new Promise((r) => setTimeout(r, 3000));
   }
-  Object.assign(state, { todayCache: {}, baseDay: null }); state.trend.data = {};
+  clearDataCaches();
+  if (gen === state.gen) await go(state.page);  // 重新加载当前所在的页面（不管是否还在"我的"）（Codex PR 24）
+}
+
+// 数据有变化（同步、补拉、绑定）：清空健康数据缓存，下次打开页面时重新加载
+function clearDataCaches() {
+  Object.assign(state, { todayCache: {}, baseDay: null, todayDay: null }); state.trend.data = {};
   state.sport = { items: [], more: false, selected: null, loaded: false };
   state.food.cache = {};
-  if (gen === state.gen) await go(state.page);  // 重新加载当前所在的页面（不管是否还在"我的"）（Codex PR 24）
+}
+
+// ---------------------------------------------------------------- Garmin 绑定、家庭成员、改密码（PR B）
+const ui = () => state.ui;
+// 表单提交：提交期间按钮禁用；出错时只更新表单里的错误提示（不重新渲染，保留已填内容）
+async function uiAction(fn, errKey, form) {
+  const gen = state.gen, btn = form?.querySelector("button[type=submit]"), label = btn?.textContent;
+  if (btn) { btn.disabled = true; btn.textContent = "请稍候…"; }
+  try { await fn(); }
+  catch (e) {
+    if (e instanceof AuthError || e instanceof Stale) return handle(e);
+    if (gen !== state.gen) return;
+    ui()[errKey] = me.errText(e);
+    const el = document.querySelector(`[data-err="${errKey}"]`);
+    if (el && el.isConnected && !e.rerender) {
+      el.textContent = ui()[errKey];
+      if (btn) { btn.disabled = false; btn.textContent = label; }
+      return;
+    }
+  }
+  ui().busy = false;
+  if (gen === state.gen && state.page === "me") render();
+}
+async function bindDone(res) {
+  Object.assign(ui(), { garminForm: false, mfaId: null, garminErr: "", justBound: true,
+    testMsg: `已连接：${[res.display_name, ...(res.devices || [])].filter(Boolean).join(" · ") || "Garmin 账号"}` });
+  clearDataCaches();
+  await go("me");
+}
+function garminLogin(form) {
+  const body = { username: $("#gUser").value.trim(), password: $("#gPass").value };
+  const region = $("#gRegion")?.value;
+  if (region) body.region = region;
+  ui().garminErr = "";
+  return uiAction(async () => {
+    const res = await api.garminLogin(body);
+    if (res.status === "mfa_required") { ui().mfaId = res.login_id; return; }
+    await bindDone(res);
+  }, "garminErr", form);
+}
+function garminMfa(form) {
+  const code = $("#mfaCode").value.trim();
+  ui().garminErr = "";
+  return uiAction(async () => {
+    try { await bindDone(await api.garminMfa(ui().mfaId, code)); }
+    catch (e) { if (e.message === "login_expired") { ui().mfaId = null; e.rerender = true; } throw e; }
+  }, "garminErr", form);
+}
+function garminTest() {
+  ui().busy = true; ui().testMsg = "正在连接 Garmin…"; render();
+  return uiAction(async () => {
+    const res = await api.garminTest();
+    ui().testMsg = res.ok ? `连接正常：${[res.display_name, ...(res.devices || [])].filter(Boolean).join(" · ")}` : "Garmin 登录已失效，请重新登录";
+    state.garmin = await api.garmin();
+  }, "testMsg");
+}
+function startBackfill() {
+  const days = +$("#bfDays").value;
+  return uiAction(async () => {
+    state.backfill = await api.backfill(days);
+    ui().justBound = false;
+    scheduleSyncRefresh();
+  }, "testMsg");
+}
+function addMember(form) {
+  const body = { display_name: $("#mName").value, username: $("#mUser").value.trim(), password: $("#mPass").value };
+  return uiAction(async () => {
+    const m = await api.addMember(body);
+    Object.assign(ui(), { memberForm: false, memberErr: "", memberMsg: `已添加 ${m.display_name}（用户名 ${m.username}）` });
+    await go("me");
+  }, "memberErr", form);
+}
+function changePassword(form) {
+  const cur = $("#pwCur").value, n1 = $("#pwNew").value, n2 = $("#pwNew2").value;
+  if (n1 !== n2) { $('[data-err="pwErr"]').textContent = "两次输入的新密码不一致"; return; }
+  return uiAction(async () => {
+    await api.changePassword(cur, n1);
+    Object.assign(ui(), { pwForm: false, pwErr: "", pwMsg: "密码已修改，其他设备需要重新登录" });
+  }, "pwErr", form);
 }
 
 // 读取"记录一餐"表单里选择的份数；自定义时弹窗输入。非法时提示并返回 null
@@ -209,7 +311,7 @@ async function saveSetting(changes) {
 }
 
 document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-page],[data-range],[data-chart],[data-act],[data-back],[data-jump],[data-goto-act],[data-more],[data-toggle],[data-logout],[data-retry],[data-day-back],[data-meal],[data-add-item],[data-del-log],[data-incomplete],[data-goto-food],[data-edit-log],[data-edit-meal],[data-cancel-edit],[data-save-log],[data-sync-now]");
+  const t = e.target.closest("[data-page],[data-range],[data-chart],[data-act],[data-back],[data-jump],[data-goto-act],[data-more],[data-toggle],[data-logout],[data-retry],[data-day-back],[data-meal],[data-add-item],[data-del-log],[data-incomplete],[data-goto-food],[data-edit-log],[data-edit-meal],[data-cancel-edit],[data-save-log],[data-sync-now],[data-garmin-form],[data-garmin-cancel],[data-garmin-test],[data-backfill],[data-member-form],[data-member-cancel],[data-pw-form],[data-pw-cancel]");
   if (!t || !state.me) return;
   try {
     if (t.dataset.page) { window.scrollTo(0, 0); return go(t.dataset.page); }
@@ -258,10 +360,20 @@ document.addEventListener("click", async (e) => {
     }
     if (t.hasAttribute("data-goto-food")) return go("food");
     if (t.hasAttribute("data-sync-now")) return syncNow();
+    if (t.hasAttribute("data-garmin-form")) { Object.assign(ui(), { garminForm: true, garminErr: "", mfaId: null }); return render(); }
+    if (t.hasAttribute("data-garmin-cancel")) { Object.assign(ui(), { garminForm: false, garminErr: "", mfaId: null }); return render(); }
+    if (t.hasAttribute("data-garmin-test")) return garminTest();
+    if (t.hasAttribute("data-backfill")) return startBackfill();
+    if (t.hasAttribute("data-member-form")) { Object.assign(ui(), { memberForm: true, memberErr: "", memberMsg: "" }); return render(); }
+    if (t.hasAttribute("data-member-cancel")) { ui().memberForm = false; return render(); }
+    if (t.hasAttribute("data-pw-form")) { Object.assign(ui(), { pwForm: true, pwErr: "", pwMsg: "" }); return render(); }
+    if (t.hasAttribute("data-pw-cancel")) { ui().pwForm = false; return render(); }
   } catch (err) { handle(err); }
 });
 document.addEventListener("submit", (e) => {
   if (!state.me) return;
+  const forms = { garminForm: garminLogin, mfaForm: garminMfa, memberForm: addMember, pwForm: changePassword };
+  if (forms[e.target.id]) { e.preventDefault(); forms[e.target.id](e.target); return; }
   if (e.target.id === "logForm") {
     e.preventDefault();
     const name = $("#logName").value.trim(), kcal = parseFloat($("#logKcal").value);

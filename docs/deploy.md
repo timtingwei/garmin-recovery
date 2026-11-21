@@ -74,15 +74,14 @@ garmin-recovery user add 你的用户名 --account me --admin
 ```
 按提示设置网页登录密码（输两次）。`--admin` 让你能在"我的"页看到全家人的同步状态（看不到别人的健康数据）。
 
-### 第 8 步：添加家人
-家人的 Garmin 也是中国区账号。在容器终端里：
-```sh
-garmin-recovery account add wife --region cn --tz Asia/Shanghai
-garmin-recovery login wife            # 请她本人输入 Garmin 密码
-garmin-recovery backfill wife --days 365    # 补拉一年历史，大约 1.5 小时
-garmin-recovery user add 她的用户名 --account wife
-```
-> 补拉需要较长时间。如果终端会话断开会中断，没关系：重新运行同一条 backfill 命令会从中断处继续。
+### 第 8 步：添加家人（网页上操作）
+1. 用管理员账号打开网页 →"我的"→"家庭成员"→"添加成员"，填显示名称、用户名和初始密码
+2. 把用户名和初始密码告诉家人。她登录后在"我的"页：
+   - "Garmin 账号"里**本人**输入 Garmin 账号和密码（需要验证码时按提示输入），绑定成功后选择补拉 365 天历史
+   - "账号 → 修改密码"改成自己的密码
+
+> 补拉在后台运行，大约 1.5 小时，可以关掉网页，进度在"我的"页查看。中断后再点一次"开始"会从中断处继续。
+> 也可以继续用终端：`garmin-recovery account add` / `login` / `backfill` / `user add`。
 
 ### 第 9 步：在手机上添加到主屏幕
 - iPhone：Safari 打开 http://192.168.88.252:8787 → 分享 → 添加到主屏幕
@@ -93,9 +92,13 @@ garmin-recovery user add 她的用户名 --account wife
 ## 日常维护
 
 ### 更新到新版本
-每次有新功能合并到 main，GitHub 会自动构建新镜像。在 Container Station 里：
-**应用程序 → garmin-recovery → 拉取最新镜像并重新创建**（不同版本的 Container Station 叫法略有不同）。
-数据在 `/share/Container/garmin-recovery`，重建容器不会丢失。
+每次有新功能合并到 main，GitHub 会自动构建新镜像。在 Container Station 2.x 里：
+1. **镜像 → 提取**：Registry 选 `aliyun`，镜像名 `timtingwei/garmin-recovery`，版本 `latest`
+2. 在容器列表里找到 **Docker 那一行**（不是上面灰色的应用程序那一行），点 ✕ 删除。
+   弹窗里如果有"同时删除卷/数据"，**不要勾**
+3. **创建 → 创建应用程序**，粘贴第 4 步的 YAML 重新创建（提示名称已存在时改名，例如 `garmin-recovery-2`）
+
+数据在 `/share/Container/garmin-recovery`，重建容器不会丢失；网页账号、Garmin 登录都还在。
 
 ### 回滚到旧版本
 把应用配置里的 `:latest` 改成某个 `sha-xxxxxxx` 标签（阿里云"镜像仓库 → garmin-recovery → 镜像版本"里能看到），重新创建。
