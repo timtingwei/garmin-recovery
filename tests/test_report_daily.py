@@ -166,8 +166,10 @@ class Dataset:
         else:
             self.samples = {
                 # 昨天 23:30–23:50（= UTC 15:30–15:50，紧挨 UTC 16:00）有一段轻度活动，负荷 < 10
+                # （110 bpm：HRr = 58/133 ≈ 0.44，高于 0.40 阈值，所以负荷 > 0）
                 D - timedelta(days=1): day_samples(D - timedelta(days=1), [(23, 30, 23, 50, 110)]),
                 # 今天：运动 08:00–09:00 150 bpm；傍晚 18:00–18:32 散步 120 bpm
+                # （HRr 均 ≥ 0.40，负荷 > 10）
                 D: day_samples(D, [(8, 0, 9, 0, 150), (18, 0, 18, 32, 120)]),
             }
         for smp in self.samples.values():

@@ -363,14 +363,14 @@ def per_min(hrr: float, female: bool = False) -> float:
 
 
 def score_of(trimp: float) -> float:
-    return min(21.0, round(21 * math.log(1 + trimp) / math.log(1 + 1500), 1))
+    return min(21.0, round(21 * math.log(1 + trimp) / math.log(1 + 1900), 1))
 
 
 def samples(bpms: list[int], step_min: float = 1.0, start: datetime = T0) -> list[Any]:
     return [(start + timedelta(minutes=i * step_min), b) for i, b in enumerate(bpms)]
 
 
-LOW = 55  # HRr = 5/140 < 0.20；放在序列末尾，使最后一个点（没有"下一个点"）不贡献 TRIMP
+LOW = 55  # HRr = 5/140 < 0.40；放在序列末尾，使最后一个点（没有"下一个点"）不贡献 TRIMP
 
 
 def strain(
@@ -390,7 +390,8 @@ def test_strain_no_samples_is_none() -> None:
 
 
 def test_strain_all_below_threshold_is_zero() -> None:
-    s = strain(samples([60, 70, 75, 77, 60] * 20))  # 最高 HRr = 27/140 < 0.20
+    # 包含 HRr 0.2–0.4 的日常走动（旧阈值 0.20 下会计入），最高 HRr = 55/140 ≈ 0.393 < 0.40
+    s = strain(samples([60, 80, 90, 100, 105, 60] * 20))
     assert s.score == 0
     assert s.score is not None
     assert s.reason is None
@@ -405,9 +406,45 @@ def test_strain_exact_trimp_male() -> None:
     assert s.reason is None
 
 
-def test_strain_threshold_inclusive_at_020() -> None:
-    s = strain(samples([78] * 10 + [LOW]))  # HRr = 28/140 = 0.20
-    assert s.trimp == pytest.approx(10 * per_min(0.2))
+def test_strain_threshold_inclusive_at_040() -> None:
+    s = strain(samples([106] * 10 + [LOW]))  # HRr = 56/140 = 0.40，计入
+    assert s.trimp == pytest.approx(10 * per_min(0.4))
+
+
+def test_strain_just_below_threshold_excluded() -> None:
+    s = strain(samples([105] * 10 + [LOW]))  # HRr = 55/140 ≈ 0.393 < 0.40，不计入
+    assert s.trimp == pytest.approx(0.0)
+    assert s.score == 0
+
+
+def test_strain_threshold_behaviour_039_vs_040() -> None:
+    # 静息 50、最大 150（储备 100）：89 bpm → HRr 0.39，90 bpm → HRr 0.40
+    below = strain(samples([89] * 30 + [LOW]), rest=50, mx=150)
+    at = strain(samples([90] * 30 + [LOW]), rest=50, mx=150)
+    assert below.trimp == pytest.approx(0.0)
+    assert below.score == 0
+    assert at.trimp == pytest.approx(30 * per_min(0.4))
+    assert at.score is not None and at.score > 0
+
+
+def _samples_with_trimp(target: float) -> list[Any]:
+    """HRr = 1.0（190 bpm）的连续采样，最后一个间隔取小数分钟，使 TRIMP 恰好为 target。"""
+    minutes = target / per_min(1.0)
+    n = int(minutes)
+    smp = samples([MAXHR] * (n + 1))
+    smp.append((T0 + timedelta(minutes=minutes), LOW))
+    return smp
+
+
+def test_strain_trimp_ref_is_1900() -> None:
+    at_ref = strain(_samples_with_trimp(1900.0))
+    assert at_ref.trimp == pytest.approx(1900.0, rel=1e-6)
+    assert at_ref.score == pytest.approx(21.0)  # 21 × ln(1901) / ln(1901)
+    # 低于基准时负荷 < 21，并且按 ln(1 + 1900) 归一化（旧基准 1500 会得到 21.0 / 19.8）
+    below = strain(_samples_with_trimp(1700.0))
+    assert below.score == pytest.approx(20.7)
+    mid = strain(_samples_with_trimp(1000.0))
+    assert mid.score == pytest.approx(19.2)
 
 
 def test_strain_below_resting_hrr_zero() -> None:
@@ -443,7 +480,7 @@ def test_strain_irregular_intervals() -> None:
 
 
 def test_strain_monotonic_in_heart_rate() -> None:
-    scores = [strain(samples([hr] * 60 + [LOW])).score for hr in (90, 110, 130, 150, 170, 190)]
+    scores = [strain(samples([hr] * 60 + [LOW])).score for hr in (110, 120, 130, 150, 170, 190)]
     assert all(a < b for a, b in zip(scores, scores[1:], strict=False))
 
 
@@ -453,8 +490,8 @@ def test_strain_monotonic_in_duration() -> None:
 
 
 def test_strain_capped_at_21() -> None:
-    s = strain(samples([190] * 1440 + [LOW]))
-    assert s.trimp > 1500
+    s = strain(samples([190] * 1440 + [LOW]))  # TRIMP ≈ 6285，远大于 1900
+    assert s.trimp > 3 * 1900
     assert s.score == pytest.approx(21.0)
 
 
@@ -486,12 +523,13 @@ def test_strain_no_max_hr() -> None:
 
 
 def _split_case() -> tuple[list[Any], list[Any], float, float]:
-    # 0–19 分钟 100 bpm，20–39 分钟 160 bpm（运动 a1 期间），40–59 分钟 100 bpm
-    bpms = [100] * 20 + [160] * 20 + [100] * 20 + [LOW]
+    # 0–19 分钟 115 bpm，20–39 分钟 160 bpm（运动 a1 期间），40–59 分钟 115 bpm
+    # 115 bpm：HRr = 65/140 ≈ 0.46 ≥ 0.40，使日常部分 TRIMP 不为 0
+    bpms = [115] * 20 + [160] * 20 + [115] * 20 + [LOW]
     smp = samples(bpms)
     act = [("a1", T0 + timedelta(minutes=20), 19.5 * 60)]  # [20:00, 39:30]
     act_trimp = 20 * per_min(110 / 140)
-    other_trimp = 40 * per_min(50 / 140)
+    other_trimp = 40 * per_min(65 / 140)
     return smp, act, act_trimp, other_trimp
 
 
@@ -515,7 +553,7 @@ def test_strain_split_proportional_to_trimp() -> None:
 
 
 def test_strain_split_multiple_activities() -> None:
-    bpms = [150] * 30 + [100] * 30 + [170] * 30 + [90] * 30 + [LOW]
+    bpms = [150] * 30 + [115] * 30 + [170] * 30 + [115] * 30 + [LOW]  # 115 bpm 高于阈值
     smp = samples(bpms)
     acts = [
         ("run", T0, 29.5 * 60),
