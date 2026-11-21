@@ -42,10 +42,10 @@ z_rhr   = (今日静息心率 − 基线均值) / 基线标准差
 ```
 心率储备比 HRr = clamp((心率 − 静息心率) / (最大心率 − 静息心率), 0, 1)
 每个采样点 i 的时长 Δt_i = 到下一个采样点的分钟数，上限 5 分钟（间隔更长说明没戴表）
-TRIMP = Σ  Δt_i × HRr_i × a × e^(b × HRr_i)      只累加 HRr_i ≥ 0.20 的点（过滤日常久坐的噪声）
+TRIMP = Σ  Δt_i × HRr_i × a × e^(b × HRr_i)      只累加 HRr_i ≥ 0.40 的点（过滤日常走动的噪声；ADR-006）
         男 a=0.64 b=1.92；女 a=0.86 b=1.67；性别未知按男
 负荷  = round(21 × ln(1 + TRIMP) / ln(1 + TRIMP_REF), 1)，上限 21
-TRIMP_REF = 1500（初始值）
+TRIMP_REF = 1900（ADR-006 用真实数据校准；初始值为 1500）
 ```
 - "当天"= 账号时区的 0:00–24:00
 - **当天没有任何心率采样点**（没戴表或还没同步）时，负荷为 None，原因 `no_hr_samples`，
@@ -57,8 +57,7 @@ TRIMP_REF = 1500（初始值）
   用于今日页"日常活动 x · 运动 y"和每条运动的"+负荷"。拆分时各部分的 TRIMP 分别换算：
   运动贡献 = 总负荷 × 运动 TRIMP / 总 TRIMP；**总 TRIMP 为 0 时，各运动贡献和日常部分都为 0**
 - **建议负荷区间**（按当天恢复分）：绿 14–18、黄 10–14、红 5–10；恢复分为 None 时不给建议
-- TRIMP_REF 和 0.20 阈值是初始值。冒烟测试时用真实数据检查分布（目标：休息日 3–8，一般训练日 10–15，
-  高强度日 15 以上），需要调整就写 ADR 记录
+- TRIMP_REF 和阈值已按 ADR-006 用真实数据校准（初始值 1500 / 0.20）。家人数据接入后再检查分布，需要调整时新写 ADR
 
 ### 4. 睡眠
 - **睡眠分**：直接用 Garmin 的 daily_sleep.score（不自己算）
@@ -119,6 +118,38 @@ def series(store: Store, account_id: int, metric: str, start: date, end: date) -
 `DailySummary` 字段：day、recovery（Recovery）、strain（Strain）、strain_target、sleep_score、sleep_hours、
 sleep_need_hours（今晚）、sleep_stages（深/浅/REM/清醒秒数）、sleep_start_utc / sleep_end_utc、
 activities（当天运动列表，含各自负荷贡献）、burn_kcal（daily_stats.total_kcal）。
+
+### 规格缺口决议（2026-11-21，Tester 提出，Lead 决定）
+1. 性别取 profile.sex 的 Garmin 原始值，不区分大小写：`FEMALE` 用女性系数，其他（`MALE`、None、未知）用男性系数
+2. strain() 内部先按时间排序；每个点的 Δt = 到**当天**下一个点的分钟数（上限 5）；当天最后一个点 Δt = 0，不用第二天的点
+3. 基线标准差用样本标准差（ddof = 1）
+4. recovery() 使用传入的全部历史（调用方负责传"当天之前 30 天"），与顺序无关
+5. 只有静息心率基线不足 14 天时，不影响恢复分，z_rhr = 0；只有 HRV 基线不足时才返回 baseline_building
+6. 原因优先级：恢复分 no_hrv > baseline_building；负荷 no_hr_samples > no_resting_hr > no_max_hr
+7. 呼吸频率基线同样需要 ≥ 14 天，不足或历史为空时不给提醒
+8. 年龄 = 当天年份 − 出生年份；Tanaka 结果四舍五入为整数（half-up：x.5 进位，用 floor(x + 0.5)）。
+   恢复分 round(100·Φ) 和负荷 round(…, 1) 使用 Python 的 round（.5 时取偶数）；它们由浮点运算得出，几乎不会恰好落在 .5，影响可以忽略
+9. "过去 365 天"= [当天 − 364, 当天]，包含当天
+10. sleep_need_hours：strain_today 为 None 时没有加成；last_nights_hours 中的 None 忽略（不当成欠睡）；按传入的晚数计算
+11. 睡眠的"晚"用 daily_sleep.day（醒来那天）表示：
+    - 今晚需求：负荷用当天负荷，最近 3 晚 = day、day−1、day−2 的睡眠
+    - 昨晚需求（用于睡眠表现）：负荷用前一天的负荷，最近 3 晚 = day−1、day−2、day−3 的睡眠
+12. 负荷为 None 时：trimp = 0、activity_scores = {}、other_score = None。activity_scores 包含贡献为 0 的运动，保留 1 位小数；
+    other_score = round(总负荷 − Σ 运动贡献, 1)
+13. 运动时段为半开区间 [开始, 开始 + 时长)；落在多条运动重叠部分的点，只归属开始时间最早的那条
+14. DailySummary 是 dataclass；sleep_stages 是 dict，键为 deep / light / rem / awake（秒）；sleep_start_utc / sleep_end_utc 为字符串；
+    activities 是 `ActivitySummary(id, type, start_utc, duration_s, avg_hr, max_hr, kcal, strain)` 的列表，strain 为该运动的负荷贡献
+15. series：hrv = daily_hrv.last_night_avg，rhr = daily_stats.resting_hr，sleep_hours = daily_sleep.total_s / 3600，
+    sleep_score = daily_sleep.score，recovery / strain 与 daily_summary 相同；metric 不合法时抛 ValueError
+16. daily_summary / series 遇到不存在的账号时抛 ValueError
+17. sleep_need_hours 的 docstring 说明这是本项目自定的启发式规则（没有对应文献）
+
+### 审查修复第 1 轮（2026-11-21，Codex 在 PR #7 提出，Lead 决定）
+1. **跨午夜的运动**：计算某天负荷的拆分时，使用与该天（账号时区 0:00–24:00）**有时间重叠**的所有运动，
+   而不只是 activity.day 等于该天的运动。例如 23:30–01:30 的运动，在第二天 00:00–01:30 的采样点也计入这条运动。
+   daily_summary.activities 仍然只列出当天开始的运动；跨午夜运动在第二天的贡献只体现在 strain.activity_scores 里
+2. （Tester 提出的缺口，Lead 决定）`ActivitySummary.strain` 是这条运动在**开始那天**的负荷贡献（不含跨到第二天的部分），
+   界面上标注为"当天负荷贡献"；持续超过 24 小时的运动按同样规则计入它覆盖的每一天
 
 ## 验收标准
 - [ ] 基线：有效天数 13 天返回 None，14 天返回值；None 值被忽略；不包含当天
