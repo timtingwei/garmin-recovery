@@ -1,0 +1,254 @@
+"""SQLite 存储。每张数据表的主键第一列都是 account_id，所有读写接口都必须传 account_id。"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import sqlite3
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any
+
+from garmin_recovery.ingest import parse
+from garmin_recovery.ingest.source import DAILY_KINDS
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS garmin_account (
+    id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, region TEXT NOT NULL,
+    timezone TEXT NOT NULL, tokenstore TEXT, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS raw_payload (
+    account_id INTEGER NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL,
+    json TEXT NOT NULL, fetched_at TEXT NOT NULL, PRIMARY KEY (account_id, kind, key));
+CREATE TABLE IF NOT EXISTS daily_hrv (
+    account_id INTEGER NOT NULL, day TEXT NOT NULL, last_night_avg REAL, weekly_avg REAL,
+    status TEXT, baseline_low REAL, baseline_high REAL, PRIMARY KEY (account_id, day));
+CREATE TABLE IF NOT EXISTS daily_sleep (
+    account_id INTEGER NOT NULL, day TEXT NOT NULL, start_utc TEXT, end_utc TEXT,
+    total_s INTEGER, deep_s INTEGER, light_s INTEGER, rem_s INTEGER, awake_s INTEGER,
+    score INTEGER, avg_resp REAL, PRIMARY KEY (account_id, day));
+CREATE TABLE IF NOT EXISTS daily_stats (
+    account_id INTEGER NOT NULL, day TEXT NOT NULL, resting_hr INTEGER, avg_stress INTEGER,
+    body_battery_max INTEGER, body_battery_min INTEGER, steps INTEGER, total_kcal INTEGER,
+    active_kcal INTEGER, bmr_kcal INTEGER, PRIMARY KEY (account_id, day));
+CREATE TABLE IF NOT EXISTS daily_nutrition (
+    account_id INTEGER NOT NULL, day TEXT NOT NULL, intake_kcal INTEGER, protein_g REAL,
+    fat_g REAL, carbs_g REAL, source TEXT, PRIMARY KEY (account_id, day));
+CREATE TABLE IF NOT EXISTS weigh_in (
+    account_id INTEGER NOT NULL, ts_utc TEXT NOT NULL, weight_kg REAL, body_fat_pct REAL,
+    source TEXT, PRIMARY KEY (account_id, ts_utc));
+CREATE TABLE IF NOT EXISTS hr_sample (
+    account_id INTEGER NOT NULL, ts_utc TEXT NOT NULL, bpm INTEGER NOT NULL,
+    PRIMARY KEY (account_id, ts_utc));
+CREATE TABLE IF NOT EXISTS activity (
+    account_id INTEGER NOT NULL, id TEXT NOT NULL, day TEXT NOT NULL, type TEXT,
+    start_utc TEXT NOT NULL, duration_s REAL, avg_hr INTEGER, max_hr INTEGER, kcal INTEGER,
+    aerobic_te REAL, anaerobic_te REAL, device_id TEXT, PRIMARY KEY (account_id, id));
+CREATE TABLE IF NOT EXISTS activity_hr_zone (
+    account_id INTEGER NOT NULL, activity_id TEXT NOT NULL, zone INTEGER NOT NULL,
+    seconds REAL, low_bpm INTEGER, PRIMARY KEY (account_id, activity_id, zone));
+CREATE TABLE IF NOT EXISTS profile (
+    account_id INTEGER PRIMARY KEY, sex TEXT, birth_year INTEGER, height_cm REAL,
+    max_hr INTEGER, updated_at TEXT);
+CREATE TABLE IF NOT EXISTS sync_log (
+    id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL, started_at TEXT, finished_at TEXT,
+    days_ok INTEGER, days_failed INTEGER, error TEXT);
+"""
+
+ROW_TABLE: dict[type, str] = {
+    parse.HrvRow: "daily_hrv",
+    parse.SleepRow: "daily_sleep",
+    parse.StatsRow: "daily_stats",
+    parse.HrSample: "hr_sample",
+    parse.ActivityRow: "activity",
+    parse.HrZoneRow: "activity_hr_zone",
+    parse.WeighInRow: "weigh_in",
+    parse.ProfileRow: "profile",
+}
+DATA_TABLES = (
+    "daily_hrv", "daily_sleep", "daily_stats", "daily_nutrition", "weigh_in",
+    "hr_sample", "activity", "activity_hr_zone", "profile",
+)  # fmt: skip
+QUERYABLE = (*DATA_TABLES, "sync_log")
+DAY_TABLES = {"daily_hrv", "daily_sleep", "daily_stats", "daily_nutrition", "activity"}
+
+
+def _now() -> str:
+    return datetime.now(UTC).strftime(parse.UTC_FMT)
+
+
+def _sql_value(v: Any) -> Any:
+    return v.isoformat() if isinstance(v, date) else v
+
+
+@dataclass(frozen=True)
+class Account:
+    id: int
+    name: str
+    region: str
+    timezone: str
+    tokenstore: str | None
+
+
+def rows_from_raw(kind: str, key: str, payload: Any, tz: str) -> list[parse.Row]:
+    """把一条原始数据解析成结构化行（rebuild 和同步共用，保证两条路径结果一致）。"""
+    rows: list[parse.Row | None] = []
+    if kind in DAILY_KINDS:
+        day = date.fromisoformat(key)
+        if kind == "hrv":
+            rows.append(parse.parse_hrv(day, payload))
+        elif kind == "sleep":
+            rows.append(parse.parse_sleep(day, payload))
+        elif kind == "stats":
+            rows.append(parse.parse_stats(day, payload))
+        elif kind == "heart_rates":
+            rows.extend(parse.parse_heart_rates(payload))
+        # nutrition：本期只存原始 JSON，不解析
+    elif kind == "activities":
+        rows.extend(parse.parse_activities(payload, tz))
+    elif kind == "activity_hr_zones":
+        rows.extend(parse.parse_hr_zones(key, payload))
+    elif kind == "weigh_ins":
+        rows.extend(parse.parse_weigh_ins(payload))
+    elif kind == "profile":
+        rows.append(parse.parse_profile(payload))
+    return [r for r in rows if r is not None]
+
+
+class Store:
+    def __init__(self, path: str | Path) -> None:
+        self.db = sqlite3.connect(str(path))
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(SCHEMA)
+
+    # ------------------------------------------------------------ 账号
+
+    def add_account(
+        self, name: str, region: str, timezone: str, tokenstore: str | None = None
+    ) -> int:
+        if region not in ("cn", "global"):
+            raise ValueError("region must be 'cn' or 'global'")
+        with self.db:
+            cur = self.db.execute(
+                "INSERT INTO garmin_account (name, region, timezone, tokenstore, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (name, region, timezone, tokenstore, _now()),
+            )
+        assert cur.lastrowid is not None
+        return cur.lastrowid
+
+    def _account(self, row: sqlite3.Row) -> Account:
+        return Account(row["id"], row["name"], row["region"], row["timezone"], row["tokenstore"])
+
+    def get_account(self, name: str) -> Account | None:
+        row = self.db.execute("SELECT * FROM garmin_account WHERE name = ?", (name,)).fetchone()
+        return None if row is None else self._account(row)
+
+    def get_account_by_id(self, account_id: int) -> Account | None:
+        row = self.db.execute(
+            "SELECT * FROM garmin_account WHERE id = ?", (account_id,)
+        ).fetchone()
+        return None if row is None else self._account(row)
+
+    def list_accounts(self) -> list[Account]:
+        rows = self.db.execute("SELECT * FROM garmin_account ORDER BY id").fetchall()
+        return [self._account(r) for r in rows]
+
+    # ------------------------------------------------------------ 原始数据
+
+    def save_raw(self, account_id: int, kind: str, key: str, payload: Any) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT INTO raw_payload (account_id, kind, key, json, fetched_at) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT (account_id, kind, key) "
+                "DO UPDATE SET json = excluded.json, fetched_at = excluded.fetched_at",
+                (account_id, kind, key, json.dumps(payload, ensure_ascii=False), _now()),
+            )
+
+    def iter_raw(self, account_id: int) -> Iterator[tuple[str, str, Any]]:
+        cur = self.db.execute(
+            "SELECT kind, key, json FROM raw_payload WHERE account_id = ? ORDER BY kind, key",
+            (account_id,),
+        )
+        for row in cur.fetchall():
+            yield row["kind"], row["key"], json.loads(row["json"])
+
+    def has_raw(self, account_id: int, kind: str, key: str) -> bool:
+        row = self.db.execute(
+            "SELECT 1 FROM raw_payload WHERE account_id = ? AND kind = ? AND key = ?",
+            (account_id, kind, key),
+        ).fetchone()
+        return row is not None
+
+    def latest_day(self, account_id: int) -> date | None:
+        marks = ",".join("?" * len(DAILY_KINDS))
+        row = self.db.execute(
+            f"SELECT MAX(key) FROM raw_payload WHERE account_id = ? AND kind IN ({marks})",  # noqa: S608
+            (account_id, *DAILY_KINDS),
+        ).fetchone()
+        return None if row[0] is None else date.fromisoformat(row[0])
+
+    # ------------------------------------------------------------ 结构化数据
+
+    def upsert(self, account_id: int, rows: Sequence[parse.Row]) -> None:
+        with self.db:
+            for r in rows:
+                table = ROW_TABLE[type(r)]
+                data = {f.name: _sql_value(getattr(r, f.name)) for f in dataclasses.fields(r)}
+                cols = ["account_id", *data]
+                marks = ",".join("?" * len(cols))
+                self.db.execute(
+                    f"INSERT OR REPLACE INTO {table} ({','.join(cols)}) VALUES ({marks})",  # noqa: S608
+                    (account_id, *data.values()),
+                )
+
+    def query(
+        self,
+        account_id: int,
+        table: str,
+        start: date | None = None,
+        end: date | None = None,
+    ) -> list[dict[str, Any]]:
+        if table not in QUERYABLE:
+            raise ValueError(f"unknown table {table!r}")
+        sql = f"SELECT * FROM {table} WHERE account_id = ?"  # noqa: S608
+        params: list[Any] = [account_id]
+        if table in DAY_TABLES:
+            if start is not None:
+                sql += " AND day >= ?"
+                params.append(start.isoformat())
+            if end is not None:
+                sql += " AND day <= ?"
+                params.append(end.isoformat())
+        order = "day" if table in DAY_TABLES else "rowid"
+        rows = self.db.execute(f"{sql} ORDER BY {order}", params).fetchall()
+        return [dict(r) for r in rows]
+
+    def log_sync(
+        self,
+        account_id: int,
+        started_at: str,
+        finished_at: str,
+        days_ok: int,
+        days_failed: int,
+        error: str | None,
+    ) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT INTO sync_log (account_id, started_at, finished_at, days_ok, "
+                "days_failed, error) VALUES (?, ?, ?, ?, ?, ?)",
+                (account_id, started_at, finished_at, days_ok, days_failed, error),
+            )
+
+    def rebuild(self, account_id: int) -> None:
+        """清空该账号的结构化表，再从 raw_payload 重建。"""
+        acc = self.get_account_by_id(account_id)
+        tz = acc.timezone if acc else "UTC"
+        rows: list[parse.Row] = []
+        for kind, key, payload in self.iter_raw(account_id):
+            rows.extend(rows_from_raw(kind, key, payload, tz))
+        with self.db:
+            for table in DATA_TABLES:
+                self.db.execute(f"DELETE FROM {table} WHERE account_id = ?", (account_id,))  # noqa: S608
+        self.upsert(account_id, rows)
