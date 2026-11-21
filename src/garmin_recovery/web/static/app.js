@@ -162,16 +162,19 @@ function handle(e) {
 }
 
 // 保存同步/补拉状态。补拉完成时间变了（不管是否一直停在"我的"页看着它完成）就清空健康数据缓存（Codex PR 26）
+// 返回 true 表示清空了缓存
 function setSyncStatus(sy, bf) {
   const prev = state.backfill;
   state.sync = sy; state.backfill = bf;
-  if (bf?.finished_at && bf.finished_at !== prev?.finished_at) clearDataCaches();
+  if (!(bf?.finished_at && bf.finished_at !== prev?.finished_at)) return false;
+  clearDataCaches();
+  return true;
 }
 
-// 只刷新"我的"页的同步/补拉区域；不在"我的"页或区域不存在时整页渲染
+// 只刷新"我的"页的同步/补拉区域；不在"我的"页时什么也不做
 function renderSyncArea() {
   const el = $("#syncArea");
-  if (state.page === "me" && el) el.innerHTML = me.syncArea(state); else render();
+  if (state.page === "me" && el) el.innerHTML = me.syncArea(state);
 }
 
 // 同步状态自动刷新（Codex PR 24）：同步中每 5 秒查一次；冷却中到期时刷新，让按钮恢复可点
@@ -187,10 +190,13 @@ function scheduleSyncRefresh() {
   const gen = state.gen;
   syncTimer = setTimeout(async () => {
     if (state.page !== "me" || gen !== state.gen) return;
+    let cleared;
     try {
       const [sy, bf] = await fresh(gen, Promise.all([api.syncStatus(), api.backfillStatus()]));
-      setSyncStatus(sy, bf);
+      cleared = setSyncStatus(sy, bf);
     } catch (e) { return handle(e); }
+    // 响应回来前已经切到别的页面：缓存被清空就重新加载那一页（Codex PR 26），否则不动它
+    if (state.page !== "me") { if (cleared) go(state.page); return; }
     renderSyncArea(); scheduleSyncRefresh();
   }, wait);
 }
