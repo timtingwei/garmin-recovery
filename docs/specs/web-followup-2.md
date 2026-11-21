@@ -167,6 +167,84 @@
 - 所有界面只显示 Garmin 昵称（来自 Garmin 资料）和设备名称，不显示 `me`、`u3` 这类内部名称
 - 终端命令仍然使用内部名称（`garmin-recovery status` 显示内部名称和 Garmin 昵称）
 
+### PR B 实现约定（2026-11-22，Lead 补充，测试依赖这些接口）
+
+**Garmin 登录客户端（新文件 `garmin_recovery/ingest/garmin_login.py`，测试注入假的实现，不访问网络）**
+```python
+@dataclass(frozen=True)
+class GarminIdentity:
+    user_id: str                 # Garmin 用户资料（get_user_profile）里的 id，转成字符串
+    display_name: str | None     # Garmin 昵称（full_name，空时用 display_name）
+    devices: list[str]           # 设备名称（productDisplayName）
+
+class LoginError(Exception):
+    def __init__(self, code: Literal["invalid_credentials", "mfa_failed", "garmin_unavailable"]): ...
+    code: str                    # 异常消息只放 code，不带 Garmin 原始消息
+
+class GarminLogin(Protocol):
+    def login(self, region: str, username: str, password: str, tokenstore: str) -> object | None:
+        """返回 None：登录完成，token 已写入 tokenstore 目录；返回非 None：需要验证码，返回值是暂存的登录状态"""
+    def resume(self, region: str, mfa_state: object, code: str, tokenstore: str) -> None:
+        """用验证码完成登录并把 token 写入 tokenstore；验证码错误抛 LoginError("mfa_failed")"""
+    def identity(self, region: str, tokenstore: str) -> GarminIdentity:
+        """用 tokenstore 里的 token 读取资料；token 无效抛 AuthExpired"""
+```
+- 真实实现 `GarminConnectLogin`（基于 garminconnect 的 `return_on_mfa=True` / `resume_login`）。Garmin 429 → `garmin_unavailable`；认证失败 → `invalid_credentials`
+- `create_app(store, *, ..., sync_manager=None, garmin_login: GarminLogin | None = None)`：为 None 时 /api/garmin 的 login/mfa/test 返回 503 `garmin_unavailable`；
+  `run` 命令传入 `GarminConnectLogin()`
+- 登录、验证码、测试连接在线程里执行（`await asyncio.to_thread(...)`），HTTP 请求等待结果后返回（不需要轮询）
+
+**数据模型**
+- `garmin_account` 新增列：`garmin_user_id TEXT`、`garmin_display_name TEXT`、`garmin_devices TEXT`（JSON 数组）、`bound_at TEXT`。
+  旧数据库启动时自动加列（`ALTER TABLE`），并把**已有账号**的 `bound_at` 设为 `created_at`（终端时代的账号视为已绑定）
+- `Account` 增加对应字段 `garmin_user_id / garmin_display_name / garmin_devices: list[str] / bound_at`（都有默认值，不影响现有构造）
+- `Store.set_garmin_identity(account_id, identity: GarminIdentity, bound_at: str) -> None`
+- `Store.set_region(account_id, region) -> None`；`Store.has_data(account_id) -> bool`（raw_payload 或任何数据表有该账号的行）
+- `Store.raw_garmin_user_id(account_id) -> str | None`：从 raw_payload（kind=`profile`，key=`latest`）的 `id` 读取；没有、或 id 不是正整数时返回 None。
+  （devices 原始数据里没有用户 ID，只用 profile）
+- 终端 `account add` 新建的账号 `bound_at` 为空；终端 `login` 成功后调用 `identity()` 并 `set_garmin_identity`（终端是管理员操作，不做身份比对）。
+  CLI 通过模块级函数 `garmin_recovery.cli.make_garmin_login() -> GarminLogin` 获取客户端，测试用 monkeypatch 替换；
+  交互输入仍由 `garmin_recovery.ingest.garmin.interactive_login` 负责
+- "已绑定" = `bound_at` 非空
+
+**绑定流程的判定顺序（POST /api/garmin/login 与 /api/garmin/mfa 完成登录后共用）**
+1. token 写到临时目录 `<tokenstore>.pending-<随机串>`，调用 `identity()`
+2. 账号已有 `garmin_user_id` → 必须相等，否则 409 `different_garmin_user`
+3. 否则账号 `has_data` → 与 `raw_garmin_user_id` 比对：相等通过；不同 409 `different_garmin_user`；读不出 409 `identity_unverifiable`
+4. 否则视为首次绑定
+5. 通过：临时目录替换正式 tokenstore，`set_garmin_identity`，返回 `{status: "ok", display_name, devices}`；
+   不通过：删除临时目录，正式 token 和数据库都不变
+- 请求带 `region` 且与账号不同：`has_data` 为真 → 422 `region_locked`（在调用 Garmin 之前判断）；否则在**绑定成功后**才 `set_region`
+- `login_id`：随机串，5 分钟有效，绑定发起的网页用户；过期、不存在、属于别人 → 404 `login_expired`；成功使用后作废
+- 验证码错误：400 `mfa_failed`，login_id 仍然有效（可以重试，受限流约束）；密码错误：401 `invalid_credentials`；Garmin 不可用：503 `garmin_unavailable`
+- 限流 `GarminLoginLimiter`：每个网页用户 10 分钟内 POST /api/garmin/login 和 /api/garmin/mfa **每次调用都计 1 次**（无论成败），
+  第 4 次起 429 `rate_limited`（不调用 Garmin）。时间用 create_app 的 `now`
+- 未绑定时 POST /api/garmin/test、/api/garmin/backfill、/api/sync 返回 409 `not_bound`
+
+**补拉（复用 SyncManager 的锁）**
+```python
+SyncManager.start_backfill(account_id: int, days: int) -> Literal["started", "running"]
+SyncManager.backfill_status(account_id: int) -> dict   # {running, done_days, total_days, started_at, finished_at, error}
+```
+- `backfill_account(..., progress: Callable[[int, int], None] | None = None)`：每处理完一天调用 progress(已完成天数, 总天数)
+- 状态保存在内存（重启后为空：`running=false`，其他字段 null）；与手动 / 定时同步共用锁，冲突 409 `sync_running`
+- `days` 只能是 30 / 90 / 365，否则 422 `invalid_days`
+
+**家庭成员与密码**
+- `UserStore.add_member(username, password, display_name) -> int`：同一事务里创建未绑定的 garmin_account（名称 `u<网页用户 id>`，
+  `cn`、`Asia/Shanghai`、tokenstore = `default_tokenstore(名称)`）和网页用户
+- 校验（API 层）：用户名 `^[a-z0-9_]{3,32}$` 否则 422 `invalid_username`；密码少于 8 个字符 422 `password_too_short`；
+  显示名称去掉首尾空格后 1–20 个字符，否则 422 `invalid_display_name`；用户名已存在 409 `username_taken`
+- `UserStore.change_password(user_id, new_password, keep_token: str) -> None`：更新哈希，并删除该用户除 keep_token 以外的所有会话
+- POST /api/me/password：先查 LoginLimiter（按用户名），已锁定 → 429 `rate_limited`；当前密码错 → `limiter.fail` + 401 `invalid_credentials`；
+  新密码太短 → 422 `password_too_short`；成功 → 204
+- 错误响应统一为 `{"detail": "<代码>"}`（与现有接口一致）
+
+**隐藏内部账号名**
+- 网页 API 的任何响应都不包含 `garmin_account.name`；GET /api/garmin 的 `display_name` 是 Garmin 昵称，未绑定时为 null
+- /api/family/status 与 /api/family/members 只显示网页用户的显示名称、用户名、Garmin 昵称
+- 终端 `garmin-recovery status` 在内部名后显示 Garmin 昵称（有的话）
+
 ### PR B 验收标准
 - [ ] 绑定成功：保存 token 和 garmin_user_id；GET /api/garmin 显示已绑定、昵称、设备
 - [ ] 验证码流程：mfa_required → 正确验证码成功；错误验证码 mfa_failed；login_id 5 分钟后失效；别的网页用户拿 login_id 无效
