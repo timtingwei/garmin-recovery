@@ -101,6 +101,17 @@ def weight_series(store, account_id, start, end) -> list[WeightPoint]   # 每天
 
 /api/today 和 /api/trends（kcal、weight）使用 report/energy.py 的结果。
 
+## 与 web 的衔接（2026-11-21，Lead 补充）
+本 PR 补上 web 规格里暂缓的三处（见 web.md「与 nutrition-weight 的范围划分」）：
+- `/api/today` 的 `energy` 字段：`{intake_kcal, burn_kcal, suggested_kcal, remaining_kcal, deficit_kcal, ratio, status, floor_applied, complete, meals}`，
+  status ∈ `under`（≤ 100%，绿色）/ `over`（> 100%，红色）；没有任何饮食记录时 intake_kcal = 0、complete = false
+- `/api/trends?metric=kcal`：points 每天 `{day, value: 缺口或 null, intake, burn, complete}`；
+  summary：`avg_intake`、`avg_burn`、`avg_deficit`、`theoretical_kg`（只算完整天）、`missing_days`
+- `/api/trends?metric=weight`：points 每天 `{day, value: 称重值或 null, trend}`；summary：`current_trend`、`change_kg`、`weekly_rate_kg`
+- 前端：饮食页（按样稿：今日热量、各餐记录、添加/修改/删除、常用食物一键添加、记录体重、"这天没记全"开关）、
+  今日页热量环和热量卡片、趋势页热量缺口和体重图表、"我的"页目标设置（目标体重、每周减重速度）
+- web 验收标准中原来移到本规格的 kcal、weight 两项，在本 PR 一并验收
+
 ## 验收标准
 - [ ] 记录一餐后，/api/food 和 /api/today 的汇总立即更新；修改、删除同样生效
 - [ ] 从常用食物添加时带出卡路里，份数可改；use_count 增加；常用食物按 use_count 排序
