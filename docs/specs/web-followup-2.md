@@ -56,6 +56,28 @@
 - `import_raw_dir` 每 200 个文件合并为一个事务；提供进度回调；CLI `import-raw` 每 100 个文件打印一次进度
 - 网页服务、定时同步、手动同步、终端命令同时访问数据库时，等待而不是 5 秒后报 `database is locked`
 
+### PR A 实现约定（2026-11-21，Lead 补充，测试依赖这些接口）
+- 新模块 `garmin_recovery.jobs`：
+  ```python
+  class SyncManager:
+      def __init__(self, db_path: Path | str, source_factory: Callable[[Account], DataSource], *,
+                   times: Sequence[time], tz: str, cooldown_s: int = 600,
+                   now: Callable[[], datetime] = ..., executor: Callable[[Callable[[], None]], None] = <后台线程>): ...
+      def status(self, account_id: int) -> dict        # GET /api/sync 的内容（不含 schedule 之外的其他账号信息）
+      def start_manual(self, account_id: int) -> Literal["started", "running", "cooldown"]
+      def run_scheduled(self) -> dict[str, SyncResult] # 定时任务调用：逐个账号同步，正在同步的账号跳过
+      def try_lock(self, account_id: int) -> bool / unlock(account_id)   # 补拉（PR B）也用这把锁
+  ```
+  - 每次后台任务用**自己的** `Store(db_path)` 连接；测试可传 `db_path=":memory:"` 以外的临时文件路径
+  - `executor` 供测试注入同步执行（`lambda fn: fn()`），默认用 daemon 线程
+  - 冷却只针对手动同步：上次**手动**同步开始后 `cooldown_s` 秒内再次请求返回 "cooldown"
+- `create_app(store, *, ..., sync_manager: SyncManager | None = None)`：为 None 时 /api/sync 的 GET 仍返回 schedule 等（按 `SYNC_TIMES`、`TZ` 环境变量），POST 返回 503 `sync_unavailable`；
+  `run` 命令创建一个 SyncManager，同时交给 create_app 和调度线程使用（调度线程的任务改为 `manager.run_scheduled()` 后备份）
+- Store：连接后执行 `PRAGMA journal_mode=WAL`、`PRAGMA busy_timeout=30000`、`PRAGMA synchronous=NORMAL`（`:memory:` 不支持 WAL 时忽略）；
+  `sqlite3.connect(..., timeout=30)`
+- `import_raw_dir(store, account_id, path, *, progress: Callable[[int, int], None] | None = None, batch: int = 200) -> int`：
+  progress(已导入数, 总数) 至少在每批结束和全部完成时调用；结果与原来逐个导入完全一致
+
 ### PR A 验收标准
 - [ ] 手机宽度 + 模拟 `safe-area-inset-top: 47px` 时，今日页日期切换按钮的顶部位于 47px 以下（Playwright 冒烟测试，不进 CI）
 - [ ] GET /api/sync：字段齐全；`next_at` 在当天还有时刻时为当天、否则为次日（按账号所在 TZ）；只返回本人账号的 last
