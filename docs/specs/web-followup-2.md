@@ -116,6 +116,14 @@
 4. 成功后自动"测试连接"，显示 Garmin 昵称和设备名称
 5. 提示"是否补拉历史数据"（30 / 90 / 365 天），后台运行，显示进度
 
+**已有数据的老账号（Codex 审查 PR #22，P1）**
+终端时代创建的账号（如 `me`）没有 `garmin_user_id`。网页第一次登录时**不能**因为字段为空就当成首次绑定：
+- 先从该账号已保存的原始资料（raw_payload 中 kind = `profile` 或 `devices`）里读取原来的 Garmin 身份（用户 ID），
+  与这次登录得到的身份比对：相同 → 保存 `garmin_user_id` 并更新 token；不同 → 409 `different_garmin_user`，不覆盖
+- 账号已有任何健康数据、但从原始资料里读不出身份时 → 409 `identity_unverifiable`，不覆盖；
+  提示管理员在终端用 `garmin-recovery login <账号>` 重新登录（终端登录成功后会补写 `garmin_user_id`）
+- 账号没有任何数据时，才按"首次绑定"处理
+
 **API**
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -163,6 +171,9 @@
 - [ ] 绑定成功：保存 token 和 garmin_user_id；GET /api/garmin 显示已绑定、昵称、设备
 - [ ] 验证码流程：mfa_required → 正确验证码成功；错误验证码 mfa_failed；login_id 5 分钟后失效；别的网页用户拿 login_id 无效
 - [ ] 重新登录为**不同**的 Garmin 用户：409，原 token 和 garmin_user_id 不变
+- [ ] 老账号（已有数据、没有 garmin_user_id）：raw profile 中的身份与登录身份相同 → 绑定成功并补写 garmin_user_id；不同 → 409，token 不变；
+      raw 中读不出身份 → 409 identity_unverifiable，token 不变
+- [ ] 终端 `login` 成功后补写 garmin_user_id
 - [ ] Garmin 登录 10 分钟内第 4 次返回 429
 - [ ] 密码不出现在数据库、日志、响应中；Garmin 原始错误消息不出现在响应中
 - [ ] 有数据后修改区域 422 region_locked
