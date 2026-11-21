@@ -203,6 +203,7 @@ document.addEventListener("click", async (e) => {
     if (t.hasAttribute("data-cancel-edit")) { state.food.editing = null; return render(); }
     if (t.dataset.saveLog) {
       const id = +t.dataset.saveLog, body = { servings: parseFloat($("#editServings").value) };
+      if (!(body.servings >= 0.1 && body.servings <= 10)) { $("#logErr").textContent = "份数要在 0.1 到 10 之间"; return; }
       const kcalEl = $("#editKcal"), kcal = parseFloat(kcalEl.value);
       if (Number.isNaN(kcal) || kcal < 0) { $("#logErr").textContent = "卡路里要填 0 或以上的数字"; return; }
       if (String(Math.round(kcal)) !== kcalEl.dataset.orig) body.kcal = kcal;  // 改了卡路里才传，否则按份数换算

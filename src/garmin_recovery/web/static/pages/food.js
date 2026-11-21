@@ -15,13 +15,12 @@ function editor(f, x) {
   const d = f.editDraft || {};  // 切换餐别前已经改过的值
   const curServ = d.servings != null ? parseFloat(d.servings) : x.servings;
   const curKcal = d.kcal != null && d.kcal !== "" ? d.kcal : Math.round(x.kcal);
-  const opts = [...new Set([0.5, 1, 1.5, 2, x.servings, curServ])].sort((a, b) => a - b)
-    .map((v) => `<option value="${v}" ${v === curServ ? "selected" : ""}>${v} 份</option>`).join("");
+
   return `<div class="edit-log">
     <b>${esc(x.name)}</b>
     <div class="seg" role="group" aria-label="餐别">${Object.entries(MEAL_NAMES).map(([m, n]) => `<button type="button" data-edit-meal="${m}" aria-pressed="${(f.editMeal || x.meal) === m}">${n}</button>`).join("")}</div>
     <div class="row" style="flex-wrap:nowrap;gap:8px">
-      <select id="editServings" aria-label="份数">${opts}</select>
+      <input id="editServings" type="number" inputmode="decimal" min="0.1" max="10" step="0.1" value="${curServ}" aria-label="份数" style="width:5em"><span class="act-meta">份</span>
       <input id="editKcal" type="number" inputmode="numeric" min="0" max="10000" value="${esc(curKcal)}" data-orig="${Math.round(x.kcal)}" aria-label="卡路里" style="flex:1;min-width:0">
       <span class="act-meta">kcal</span>
     </div>
