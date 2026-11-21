@@ -44,9 +44,12 @@
 每日消耗   = daily_stats.total_kcal（Garmin 估算：基础代谢 + 活动）
 每日缺口   = 摄入 − 消耗                       （只算记录完整的天）
 理论减重   = Σ 缺口 / 7700                      （kg，负数表示减重）
-校准系数 k = 实际隐含消耗 / Garmin 平均消耗，限制在 0.80–1.20
-             实际隐含消耗 = (Σ 摄入 − 趋势体重变化 × 7700) / 完整天数
-             只在窗口内（最近 28 天）完整天数 ≥ 21 时启用，否则 k = 1 并说明原因
+校准区间   = 最近 28 天内，最长的一段"连续记录完整"的日子（漏记的天会把区间切断）
+             区间长度 ≥ 14 天时启用校准，否则 k = 1，原因 calibration_insufficient_days
+校准系数 k = 实际隐含消耗 / 区间内 Garmin 平均消耗，限制在 0.80–1.20
+             实际隐含消耗 = (区间内 Σ 摄入 − 区间内趋势体重变化 × 7700) / 区间天数
+             趋势体重变化 = 区间最后一天的趋势值 − 区间开始前一天的趋势值
+             （摄入、消耗、体重变化都取同一段连续区间，漏记日期的体重变化不会被计入）
 建议摄入   = k × 最近 14 天平均消耗 − 每周目标减重 × 7700 / 7
              再应用安全下限（女 1200 / 男 1500）
 ```
@@ -69,8 +72,9 @@ meal ∈ breakfast / lunch / dinner / snack。food_log 保存记录当时的卡�
 # garmin_recovery/metrics/energy.py（纯函数）
 def ema(values: Sequence[float | None], alpha: float = 0.25) -> list[float | None]
 def calibration(intakes: Sequence[float | None], burns: Sequence[float | None],
-                trend_start_kg: float | None, trend_end_kg: float | None,
-                min_days: int = 21) -> tuple[float, str | None]          # (k, 未启用原因)
+                trend_kg: Sequence[float | None], complete: Sequence[bool],
+                min_days: int = 14) -> tuple[float, str | None]          # (k, 未启用原因)
+    # 四个序列按天对齐（最近 28 天，最后一项是今天之前的最后一天）；函数内部找最长连续完整区间
 def suggested_intake(avg_burn: float, k: float, weekly_rate_kg: float, sex: str | None) -> tuple[int, bool]
     # (建议摄入, 是否触发了安全下限)
 
@@ -103,7 +107,9 @@ def weight_series(store, account_id, start, end) -> list[WeightPoint]   # 每天
 - [ ] 没有记录的天、标记"没记全"的天，不参与缺口、理论减重和校准
 - [ ] 体重：每天取本地时间最早的一次；Garmin 和手动同一时刻时以手动为准
 - [ ] 趋势线：单日 ±1.5 kg 的波动让趋势线变化 ≤ 0.4 kg（α = 0.25）
-- [ ] 校准：完整天数 < 21 时 k = 1 并返回原因；k 限制在 0.80–1.20
+- [ ] 校准：最长连续完整区间 < 14 天时 k = 1 并返回原因；k 限制在 0.80–1.20
+- [ ] 校准：摄入、消耗、体重变化来自同一段连续区间。数值用例：真实日均消耗 2500、Garmin 消耗 2500、
+      每天摄入 2000、体重按 500/7700 kg/天下降，28 天中第 8–14 天漏记 → 使用第 15–28 天（14 天）的区间，k = 1.00 ± 0.02
 - [ ] 建议摄入：低于安全下限时返回下限，并标记触发了下限；女 1200、男 1500
 - [ ] 热量环：摄入 ≤ 建议时为绿色状态，> 建议时为红色状态（API 返回 status 字段）
 - [ ] ingest 的 rebuild、范围删除不会改动 food_log、food_item、food_day、manual_weigh_in

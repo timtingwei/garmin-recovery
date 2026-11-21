@@ -48,12 +48,14 @@ TRIMP = Σ  Δt_i × HRr_i × a × e^(b × HRr_i)      只累加 HRr_i ≥ 0.20 
 TRIMP_REF = 1500（初始值）
 ```
 - "当天"= 账号时区的 0:00–24:00
+- **当天没有任何心率采样点**（没戴表或还没同步）时，负荷为 None，原因 `no_hr_samples`，
+  不当成 0；有采样点但全部低于阈值时，负荷才是 0
 - **静息心率**：当天 daily_stats.resting_hr，缺失时用 30 天基线均值，都没有则负荷为 None（原因 `no_resting_hr`）
 - **最大心率**按优先级：profile.max_hr（以后用户可在"我的"里设置）→ 过去 365 天 activity.max_hr 的最大值 → 208 − 0.7 × 年龄（Tanaka 公式）
   → 都没有时负荷为 None（原因 `no_max_hr`）
 - **拆分**：同时输出运动时段内的负荷贡献（采样点落在某条运动 [start, start+duration] 内的部分），
   用于今日页"日常活动 x · 运动 y"和每条运动的"+负荷"。拆分时各部分的 TRIMP 分别换算：
-  运动贡献 = 总负荷 × 运动 TRIMP / 总 TRIMP
+  运动贡献 = 总负荷 × 运动 TRIMP / 总 TRIMP；**总 TRIMP 为 0 时，各运动贡献和日常部分都为 0**
 - **建议负荷区间**（按当天恢复分）：绿 14–18、黄 10–14、红 5–10；恢复分为 None 时不给建议
 - TRIMP_REF 和 0.20 阈值是初始值。冒烟测试时用真实数据检查分布（目标：休息日 3–8，一般训练日 10–15，
   高强度日 15 以上），需要调整就写 ADR 记录
@@ -95,7 +97,7 @@ def strain_target(recovery_score: int | None) -> tuple[float, float] | None
 # garmin_recovery/metrics/strain.py（纯函数）
 @dataclass(frozen=True)
 class Strain:
-    score: float | None; trimp: float; reason: str | None
+    score: float | None; trimp: float; reason: str | None   # no_hr_samples / no_resting_hr / no_max_hr
     activity_scores: dict[str, float]                    # 运动 ID -> 该运动贡献的负荷
     other_score: float | None                            # 日常活动部分
 def max_hr(profile_max: int | None, activity_maxes: Sequence[int | None],
@@ -121,15 +123,17 @@ activities（当天运动列表，含各自负荷贡献）、burn_kcal（daily_s
 ## 验收标准
 - [ ] 基线：有效天数 13 天返回 None，14 天返回值；None 值被忽略；不包含当天
 - [ ] 基线：标准差低于下限时使用下限
-- [ ] 恢复分：今日 HRV 等于基线均值、静息心率等于均值、睡眠表现 0.85 时，恢复分 = 50
+- [ ] 恢复分：今日 HRV = exp(ln HRV 基线均值)（即 ln(今日 HRV) 等于基线均值）、静息心率等于其基线均值、睡眠表现 0.85 时，恢复分 = 50。
+      例：过去 30 天 HRV 全为 50 ms、静息心率全为 52 时，今日 HRV 50 ms、静息心率 52 → 50 分
 - [ ] 恢复分：HRV 越高分数越高，静息心率越高分数越低，睡眠越好分数越高（单调性）
 - [ ] 恢复分：结果始终在 1–99；分档边界 33/34、66/67 正确
 - [ ] 恢复分：今日无 HRV → None + no_hrv；基线不足 → None + baseline_building；无静息心率时 z_rhr = 0
 - [ ] 呼吸频率比均值高 ≥ 1.0 时附带 resp_elevated，且不改变分数
-- [ ] 负荷：全部采样点低于阈值时负荷为 0；单调性（心率越高、时间越长，负荷越高）；上限 21
+- [ ] 负荷：没有任何采样点 → None + no_hr_samples；有采样点但全部低于阈值 → 0（两种情况分别验收）
+- [ ] 负荷：单调性（心率越高、时间越长，负荷越高）；上限 21
 - [ ] 负荷：采样间隔超过 5 分钟按 5 分钟计；心率低于静息心率时 HRr = 0
 - [ ] 负荷：男女系数不同；性别未知按男
-- [ ] 负荷：运动贡献之和 + 日常部分 = 总负荷（误差 ≤ 0.1）
+- [ ] 负荷：运动贡献之和 + 日常部分 = 总负荷（误差 ≤ 0.1）；总 TRIMP 为 0 但当天有运动时，各运动贡献和日常部分都为 0
 - [ ] 最大心率：按 profile → 运动最大值 → Tanaka 的优先级；都没有 → 负荷 None + no_max_hr
 - [ ] 负荷："当天"按账号时区划分（UTC 16:00 前后的采样点分属上海时区的两天）
 - [ ] 建议负荷区间：三档边界正确；恢复分为 None 时返回 None

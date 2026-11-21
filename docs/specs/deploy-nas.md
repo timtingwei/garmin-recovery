@@ -1,6 +1,6 @@
 # 规格：部署到家庭 NAS（deploy-nas）
 
-- 状态：草稿（NAS 信息已提供；镜像分发方式和 SSH 待定）
+- 状态：已审核（2026-11-21）
 - 分支：feat/deploy-nas
 - 依赖：web（serve 命令）、ingest-garmin（sync 命令）
 - 相关：ADR-005
@@ -11,7 +11,8 @@
 
 ## 非目标
 - 不做 HTTPS、不做公网访问（ADR-005）
-- 不做自动更新镜像（手动 `docker compose pull && up -d`）
+- 不做自动更新镜像（用户在 Container Station 里手动拉取新版本）
+- 不依赖 SSH：所有部署步骤都能在威联通 Container Station 的网页界面完成
 
 ## 镜像与容器
 - `Dockerfile`：基于 `python:3.12-slim`，用 uv 安装依赖（锁定 uv.lock），以非 root 用户运行
@@ -37,7 +38,7 @@
 ```yaml
 services:
   garmin-recovery:
-    image: garmin-recovery:latest     # 在 NAS 上构建，或从开发机构建后导入
+    image: ghcr.io/timtingwei/garmin-recovery:latest
     ports: ["8787:8000"]
     volumes: ["/share/Container/garmin-recovery:/data"]
     environment:
@@ -80,11 +81,20 @@ services:
 - 端口：8787 → 访问地址 http://192.168.88.252:8787
 - 数据目录：/share/Container/garmin-recovery（与用户已有容器 /share/Container/mt_photos 的习惯一致）
 
-## 开放问题
-1. **SSH**：在威联通"控制台 → 网络和文件服务 → Telnet/SSH"里开启 SSH。
-   另外，开发服务器（192.168.5.15，不在 192.168.88.x 网段）目前连不到 NAS，所以 Claude 无法直接 SSH 部署
-2. **镜像怎么上 NAS**（建议选 A）：
-   - A. GitHub Actions 构建 amd64 镜像，推送到 GitHub 私有镜像仓库（ghcr.io），NAS 上 `docker compose pull`。
-     以后更新只需在 NAS 上执行一条命令
-   - B. 在 NAS 上 `git clone` 仓库后直接 `docker compose build`
-   - C. 在开发服务器构建，导出 tar 文件，拷到 NAS 后 `docker load`
+## 镜像构建与分发（用户决定：GitHub 构建）
+- `.github/workflows/docker.yml`：main 分支每次合并后，GitHub Actions 用 buildx 构建 `linux/amd64` 镜像，
+  推送到 GitHub 私有镜像仓库：`ghcr.io/timtingwei/garmin-recovery:latest` 和 `:sha-<提交前 7 位>`
+- 构建前先跑 pytest、ruff、mypy，任何一项失败都不推送镜像
+- 镜像保持私有。NAS 拉取时需要 GitHub 个人访问令牌（只勾 `read:packages` 权限），在 Container Station 的镜像仓库设置里登记一次
+- 回滚：在 Container Station 把镜像标签改成之前的 `sha-xxxxxxx` 即可
+
+## 部署方式（用户决定：不用 SSH）
+- 开发服务器连不到 NAS，Claude 不直接部署；部署步骤写在 **docs/deploy.md**，用户按步骤在 Container Station 网页界面操作
+- 需要在容器里执行的命令（login、user add、import-raw）通过 Container Station 里容器的"终端"执行
+- 迁移数据：用 File Station 或 SMB 把开发服务器上的 `data/raw/<账号>/` 复制到 NAS 的 `/share/Container/garmin-recovery/raw/`，
+  再在容器终端里 `import-raw`（不复制数据库文件，避免版本不一致）
+
+## 补充验收标准
+- [ ] 合并到 main 后，GitHub Actions 自动构建并推送 latest 和 sha 两个标签；测试失败时不推送
+- [ ] 推送的镜像是私有的，架构为 linux/amd64
+- [ ] docs/deploy.md 中每一步都能在 Container Station 网页界面完成，不需要 SSH
