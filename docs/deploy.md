@@ -19,9 +19,11 @@ NAS 要从你的 GitHub 私有镜像仓库拉取镜像，需要一个只能读�
 4. 点 Generate，复制生成的令牌（`ghp_` 开头）。**这个页面关掉后就看不到了**，先暂存在安全的地方
 
 ### 第 2 步：在 Container Station 登记 GitHub 镜像仓库
-1. 打开 Container Station → **镜像**（或"注册表/Registry"）→ 添加注册表
-2. 地址：`ghcr.io`；用户名：`timtingwei`；密码：第 1 步的令牌
-3. 保存后可以测试连接
+1. 打开 Container Station → **镜像**（或"注册表/Registry"）→ 添加 Registry 服务器
+2. 名称：`garmin-recovery`；网址：**`https://ghcr.io`**（必须带 `https://`，否则输入框变红、"新增"按钮是灰的）；
+   用户名：`timtingwei`；密码：第 1 步的令牌（`ghp_` 开头，不是 GitHub 登录密码）
+3. **不要勾选"设为默认"**（否则其他容器也会默认从 GitHub 拉镜像）；"信任 SSL 签署凭证"不需要勾选
+4. 点"测试"，连接成功后点"新增"
 
 ### 第 3 步：创建数据目录
 用 File Station 在 `Container` 共享文件夹下新建文件夹 **`garmin-recovery`**，
