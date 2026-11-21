@@ -1,0 +1,214 @@
+"""同步：从 DataSource 拉取原始数据 -> 存 raw_payload -> 解析写入结构化表。
+
+- 每次调用 source 之前 sleep(1.0)；429 依次退避 60/120/240 秒，仍失败就停止本次同步
+- AuthExpired 立即停止该账号的同步
+- 单天的其他错误只让这一天失败，继续下一天；营养数据报错不算失败
+- 日志和返回值里只出现异常类型名，绝不包含异常消息（里面可能带凭据）
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any, TypeVar
+
+from garmin_recovery.ingest.source import DAILY_KINDS, AuthExpired, DataSource, RateLimited
+from garmin_recovery.storage.db import Store, rows_from_raw
+
+log = logging.getLogger(__name__)
+
+MIN_INTERVAL_S = 1.0
+BACKOFF_S = (60, 120, 240)
+CHUNK_DAYS = 28
+RECENT_DAYS = 3  # today、today-1、today-2 总是重拉（Garmin 会补数据）
+EMPTY_DB_DAYS = 7
+OPTIONAL_KINDS = {"nutrition"}
+
+T = TypeVar("T")
+Sleep = Callable[[float], None]
+
+
+@dataclass
+class SyncResult:
+    days_ok: int
+    days_failed: int
+    failed_days: list[date] = field(default_factory=list)
+    error: str | None = None
+
+
+class _Stop(Exception):
+    """停止整次同步（认证失效或持续限流）。args[0] 是写入 SyncResult.error 的代码。"""
+
+
+def _now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class _Runner:
+    def __init__(self, store: Store, account_id: int, source: DataSource, sleep: Sleep) -> None:
+        self.store = store
+        self.account_id = account_id
+        self.source = source
+        self.sleep = sleep
+        acc = store.get_account_by_id(account_id)
+        self.tz = acc.timezone if acc else "UTC"
+
+    def call(self, label: str, fn: Callable[..., T], *args: Any) -> T:
+        """带最小间隔和 429 退避的调用。只在日志里记录 label 和异常类型。"""
+        attempt = 0
+        while True:
+            self.sleep(MIN_INTERVAL_S)
+            try:
+                return fn(*args)
+            except AuthExpired:
+                log.error("%s: token expired, run `garmin-recovery login`", label)
+                raise _Stop("auth_expired") from None
+            except RateLimited:
+                if attempt >= len(BACKOFF_S):
+                    log.error("%s: still rate limited after %d retries", label, attempt)
+                    raise _Stop("rate_limited") from None
+                wait = BACKOFF_S[attempt]
+                log.warning("%s: rate limited, retry in %ss", label, wait)
+                self.sleep(wait)
+                attempt += 1
+
+    def store_raw(self, kind: str, key: str, payload: Any) -> None:
+        self.store.save_raw(self.account_id, kind, key, payload)
+        self.store.upsert(self.account_id, rows_from_raw(kind, key, payload, self.tz))
+
+    def optional(self, label: str, kind: str, key: str, fn: Callable[..., Any], *args: Any) -> Any:
+        """非每日数据（资料、设备、运动、体重、区间）：普通错误只记日志，不中断。"""
+        try:
+            payload = self.call(label, fn, *args)
+        except _Stop:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log.warning("%s failed: %s", label, type(e).__name__)
+            return None
+        self.store_raw(kind, key, payload)
+        return payload
+
+    def run(self, start: date, end: date, skip_existing_before: date | None) -> SyncResult:
+        """拉取 [start, end] 的全部数据。skip_existing_before 之前已有 raw 的每日数据不重复请求。"""
+        started = _now()
+        result = SyncResult(days_ok=0, days_failed=0)
+        try:
+            self._fetch_meta()
+            self._fetch_ranges(start, end)
+            day = end
+            while day >= start:  # 从新到旧，先拿到最有用的近期数据
+                if self._fetch_day(day, skip_existing_before):
+                    result.days_ok += 1
+                else:
+                    result.days_failed += 1
+                    result.failed_days.append(day)
+                day -= timedelta(days=1)
+        except _Stop as stop:
+            result.error = str(stop.args[0])
+        result.failed_days.sort()
+        self.store.log_sync(
+            self.account_id, started, _now(), result.days_ok, result.days_failed, result.error
+        )
+        return result
+
+    def _fetch_meta(self) -> None:
+        self.optional("profile", "profile", "latest", self.source.fetch_profile)
+        self.optional("devices", "devices", "latest", self.source.fetch_devices)
+
+    def _fetch_ranges(self, start: date, end: date) -> None:
+        s = start
+        while s <= end:
+            e = min(s + timedelta(days=CHUNK_DAYS - 1), end)
+            key = f"{s.isoformat()}_{e.isoformat()}"
+            acts = self.optional(
+                f"activities {key}", "activities", key, self.source.fetch_activities, s, e
+            )
+            for a in acts if isinstance(acts, list) else []:
+                aid = str(a.get("activityId")) if isinstance(a, dict) else None
+                if aid and aid != "None" and not self.store.has_raw(
+                    self.account_id, "activity_hr_zones", aid
+                ):
+                    self.optional(
+                        f"zones {aid}",
+                        "activity_hr_zones",
+                        aid,
+                        self.source.fetch_activity_zones,
+                        aid,
+                    )
+            self.optional(f"weigh_ins {key}", "weigh_ins", key, self.source.fetch_weigh_ins, s, e)
+            s = e + timedelta(days=1)
+
+    def _fetch_day(self, day: date, skip_existing_before: date | None) -> bool:
+        key = day.isoformat()
+        ok = True
+        for kind in DAILY_KINDS:
+            if (
+                skip_existing_before is not None
+                and day < skip_existing_before
+                and self.store.has_raw(self.account_id, kind, key)
+            ):
+                continue
+            try:
+                payload = self.call(f"{kind} {key}", self.source.fetch_daily, kind, day)
+            except _Stop:
+                raise
+            except Exception as e:  # noqa: BLE001
+                log.warning("%s %s failed: %s", kind, key, type(e).__name__)
+                if kind not in OPTIONAL_KINDS:
+                    ok = False
+                continue
+            self.store_raw(kind, key, payload)
+        return ok
+
+
+def sync_account(
+    store: Store,
+    account_id: int,
+    source: DataSource,
+    today: date,
+    sleep: Sleep = time.sleep,
+) -> SyncResult:
+    """增量同步：从"最后一天往前 2 天"到 today；数据库为空时拉最近 7 天。"""
+    latest = store.latest_day(account_id)
+    if latest is None:
+        start = today - timedelta(days=EMPTY_DB_DAYS - 1)
+    else:
+        start = min(latest - timedelta(days=RECENT_DAYS - 1), today)
+    return _Runner(store, account_id, source, sleep).run(start, today, skip_existing_before=None)
+
+
+def backfill_account(
+    store: Store,
+    account_id: int,
+    source: DataSource,
+    today: date,
+    days: int,
+    sleep: Sleep = time.sleep,
+) -> SyncResult:
+    """补拉 today-(days-1) ~ today。已有 raw 的旧日期跳过（最近 3 天总是重拉），可中断续跑。"""
+    if days < 1:
+        raise ValueError("days must be >= 1")
+    start = today - timedelta(days=days - 1)
+    recent = today - timedelta(days=RECENT_DAYS - 1)
+    return _Runner(store, account_id, source, sleep).run(start, today, skip_existing_before=recent)
+
+
+def import_raw_dir(store: Store, account_id: int, path: Path) -> int:
+    """导入 scripts/backfill_raw.py 保存的目录（<kind>/<key>.json，meta/profile.json 等）。"""
+    acc = store.get_account_by_id(account_id)
+    tz = acc.timezone if acc else "UTC"
+    n = 0
+    for f in sorted(Path(path).glob("*/*.json")):
+        kind, key = f.parent.name, f.stem
+        if kind == "meta":
+            kind, key = key, "latest"
+        payload = json.loads(f.read_text(encoding="utf-8"))
+        store.save_raw(account_id, kind, key, payload)
+        store.upsert(account_id, rows_from_raw(kind, key, payload, tz))
+        n += 1
+    return n
