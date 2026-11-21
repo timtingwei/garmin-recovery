@@ -107,6 +107,16 @@ class _Data:
             (a for a in self.acts if a["day"] == day.isoformat()), key=lambda a: a["start_utc"]
         )
 
+    def activities_overlapping(self, day: date) -> list[tuple[str, datetime, float]]:
+        """与账号时区的 day 0:00–24:00 有时间重叠的运动（含跨午夜、跨多天的运动），用于负荷拆分。"""
+        lo, hi = (_parse_utc(x) for x in self._utc_bounds(day))
+        out = []
+        for a in self.acts:
+            start, dur = _parse_utc(a["start_utc"]), float(a["duration_s"] or 0)
+            if start < hi and start + timedelta(seconds=dur) > lo:
+                out.append((a["id"], start, dur))
+        return sorted(out, key=lambda x: x[1])
+
     def strain(self, day: date) -> Strain:
         if day in self._strain_cache:
             return self._strain_cache[day]
@@ -117,10 +127,7 @@ class _Data:
         lo = (day - timedelta(days=MAX_HR_DAYS - 1)).isoformat()
         maxes = [a["max_hr"] for a in self.acts if lo <= a["day"] <= day.isoformat()]
         mx = max_hr(self.profile.get("max_hr"), maxes, self.profile.get("birth_year"), day)
-        acts = [
-            (a["id"], _parse_utc(a["start_utc"]), float(a["duration_s"] or 0))
-            for a in self.activities_on(day)
-        ]
+        acts = self.activities_overlapping(day)
         result = strain(
             self.hr.get(day, []),
             None if rest is None else float(rest),
