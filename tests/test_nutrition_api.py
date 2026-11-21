@@ -35,6 +35,8 @@ from nutritionworld import (
 )
 from webworld import D, World, make_world, window
 
+Y = D - timedelta(days=1)
+
 ENERGY_KEYS = {
     "intake_kcal", "burn_kcal", "suggested_kcal", "remaining_kcal", "deficit_kcal", "ratio",
     "status", "floor_applied", "complete", "meals",
@@ -124,8 +126,6 @@ def test_log_updates_food_and_today(world: World) -> None:
     assert body["energy"]["intake_kcal"] == pytest.approx(1000)
     e = energy_json(world, c)
     assert e["intake_kcal"] == pytest.approx(1000)
-    assert e["complete"] is True
-    assert e["deficit_kcal"] == pytest.approx(1000 - 2500)
     assert e["remaining_kcal"] == pytest.approx(e["suggested_kcal"] - 1000)
     assert e["ratio"] == pytest.approx(1000 / e["suggested_kcal"], abs=0.01)
 
@@ -265,6 +265,7 @@ def test_save_as_item(world: World) -> None:
     saved = [i for i in items(c) if i["name"] == "拿铁"]
     assert len(saved) == 1
     assert saved[0]["kcal_per_serving"] == pytest.approx(180)
+    assert saved[0]["use_count"] == 1  # 决议 10
     post_log(c, name="可乐", kcal=140)
     assert [i["name"] for i in items(c)] == ["拿铁"]
 
@@ -305,18 +306,24 @@ def test_unknown_ids_404(world: World) -> None:
 
 
 def test_incomplete_toggle(world: World) -> None:
+    """用昨天（Y）测试：今天按决议 5 总是不完整。不完整时 deficit_kcal 为 null（决议 7）。"""
     c = world.alice()
-    post_log(c, name="x", kcal=800)
-    assert energy_json(world, c)["complete"] is True
-    assert c.put(f"/api/food/day/{D.isoformat()}", json={"incomplete": True}).status_code == 200
-    body = food(c)
+    post_log(c, day=Y.isoformat(), name="x", kcal=800)
+    e = energy_json(world, c, Y)
+    assert e["complete"] is True
+    assert e["deficit_kcal"] == pytest.approx(800 - 2500)
+    assert c.put(f"/api/food/day/{Y.isoformat()}", json={"incomplete": True}).status_code == 200
+    body = food(c, Y)
     assert body["incomplete"] is True
     assert body["energy"]["complete"] is False
     assert body["energy"]["intake_kcal"] == pytest.approx(800)
-    assert energy_json(world, c)["complete"] is False
-    assert c.put(f"/api/food/day/{D.isoformat()}", json={"incomplete": False}).status_code == 200
-    assert food(c)["incomplete"] is False
-    assert energy_json(world, c)["complete"] is True
+    assert body["energy"]["deficit_kcal"] is None
+    e = energy_json(world, c, Y)
+    assert e["complete"] is False
+    assert e["deficit_kcal"] is None
+    assert c.put(f"/api/food/day/{Y.isoformat()}", json={"incomplete": False}).status_code == 200
+    assert food(c, Y)["incomplete"] is False
+    assert energy_json(world, c, Y)["complete"] is True
 
 
 @pytest.mark.parametrize("body", [{}, {"incomplete": "yes"}, {"incomplete": None}])
@@ -429,37 +436,70 @@ def test_trends_kcal_weight_shape(world: World, metric: str, days: int) -> None:
 
 
 def test_trends_kcal_values_and_summary(world: World) -> None:
-    """只有记录完整的天参与缺口和理论减重；没有记录、标记"没记全"的天算漏记。"""
+    """只有记录完整的天参与缺口和理论减重；没有记录、标记"没记全"的天算漏记。
+
+    决议 4：avg_burn = 区间内所有有消耗数据的天（含不完整天）。
+    决议 5：今天 complete = false，不计入 avg_intake / avg_deficit / theoretical_kg / missing_days。
+    决议 11：漏记天有记录时 intake = 记录合计，没有任何记录时为 null。
+    """
     a = world.a.id
     ns = nutrition_store(world.store)
+    # i → 消耗：完整天 2500，不完整天 2900 / 3100；今天的消耗取前 6 天的平均（含不含今天结果相同）
+    burns = {6: 2500, 5: 2900, 4: 3100, 3: 2500, 2: 2500, 1: 2500}
+    burns[0] = sum(burns.values()) // 6  # 2666
+    for i, kcal in burns.items():
+        set_burn(world.store, a, [D - timedelta(days=i)], kcal)
     intakes = {6: 2000.0, 5: 1800.0, 3: 2200.0, 2: 2600.0, 1: 2100.0, 0: 1500.0}  # i → 摄入
     for i, kcal in intakes.items():
         ns.add_log(a, D - timedelta(days=i), "lunch", "x", kcal)
     ns.set_incomplete(a, D - timedelta(days=5), True)  # D−5 没记全；D−4 没有记录
     body = trends(world.alice(), "kcal", 7)
     pts = {date.fromisoformat(p["day"]): p for p in body["points"]}
-    complete = {0, 1, 2, 3, 6}
+    complete = {1, 2, 3, 6}
     for i in range(7):
         p = pts[D - timedelta(days=i)]
-        assert p["burn"] == pytest.approx(2500)
-        assert p["complete"] is (i in complete)
+        assert p["burn"] == pytest.approx(burns[i])
+        assert p["complete"] is (i in complete), i
         if i in complete:
             assert p["intake"] == pytest.approx(intakes[i])
-            assert p["value"] == pytest.approx(intakes[i] - 2500)
+            assert p["value"] == pytest.approx(intakes[i] - burns[i])
         else:
             assert p["value"] is None
+    assert pts[D]["intake"] == pytest.approx(1500)  # 今天有记录：显示合计
+    assert pts[D - timedelta(days=5)]["intake"] == pytest.approx(1800)  # 没记全：显示记录合计
+    assert pts[D - timedelta(days=4)]["intake"] is None  # 没有任何记录
     s = body["summary"]
-    deficits = [intakes[i] - 2500 for i in complete]
+    deficits = [intakes[i] - burns[i] for i in complete]
     assert s["missing_days"] == 2
-    assert s["avg_intake"] == pytest.approx(sum(intakes[i] for i in complete) / 5, abs=0.051)
-    assert s["avg_burn"] == pytest.approx(2500, abs=0.051)
-    assert s["avg_deficit"] == pytest.approx(sum(deficits) / 5, abs=0.051)
+    assert s["avg_intake"] == pytest.approx(sum(intakes[i] for i in complete) / 4, abs=0.051)
+    assert s["avg_burn"] == pytest.approx(sum(burns.values()) / 7, abs=0.2)
+    assert s["avg_deficit"] == pytest.approx(sum(deficits) / 4, abs=0.051)
     assert s["theoretical_kg"] == pytest.approx(sum(deficits) / KCAL_PER_KG, abs=0.006)
 
 
+def test_trends_kcal_today_never_complete(world: World) -> None:
+    """决议 5：今天即使有记录也是 complete = false，不计入汇总。"""
+    a = world.a.id
+    ns = nutrition_store(world.store)
+    ns.add_log(a, D, "lunch", "x", 9999)
+    ns.add_log(a, Y, "lunch", "y", 2000)
+    body = trends(world.alice(), "kcal", 7)
+    today = body["points"][-1]
+    assert today["day"] == D.isoformat()
+    assert today["complete"] is False
+    assert today["value"] is None
+    s = body["summary"]
+    assert s["avg_intake"] == pytest.approx(2000, abs=0.051)
+    assert s["avg_deficit"] == pytest.approx(-500, abs=0.051)
+    assert s["theoretical_kg"] == pytest.approx(-500 / KCAL_PER_KG, abs=0.006)
+    assert s["missing_days"] == 5  # D−6 … D−2
+
+
 def test_trends_kcal_no_logs(world: World) -> None:
-    s = trends(world.alice(), "kcal", 30)["summary"]
-    assert s["missing_days"] == 30
+    body = trends(world.alice(), "kcal", 30)
+    s = body["summary"]
+    assert s["missing_days"] == 29  # 今天不计入（决议 5）
+    assert all(p["intake"] is None for p in body["points"])  # 决议 11
     assert s["avg_intake"] is None
     assert s["avg_deficit"] is None
     assert s["theoretical_kg"] in (None, 0, 0.0)
@@ -566,12 +606,13 @@ def test_isolation_food(world: World) -> None:
 
 def test_isolation_incomplete_flag(world: World) -> None:
     alice, bob = world.alice(), world.bob()
-    post_log(alice, name="x", kcal=500)
-    post_log(bob, name="y", kcal=500)
-    bob.put(f"/api/food/day/{D.isoformat()}", json={"incomplete": True})
-    assert food(alice)["incomplete"] is False
-    assert energy_json(world, alice)["complete"] is True
-    assert energy_json(world, bob)["complete"] is False
+    post_log(alice, day=Y.isoformat(), name="x", kcal=500)
+    post_log(bob, day=Y.isoformat(), name="y", kcal=500)
+    bob.put(f"/api/food/day/{Y.isoformat()}", json={"incomplete": True})
+    assert food(alice, Y)["incomplete"] is False
+    assert food(bob, Y)["incomplete"] is True
+    assert energy_json(world, alice, Y)["complete"] is True
+    assert energy_json(world, bob, Y)["complete"] is False
 
 
 def test_isolation_weight_and_goal(world: World) -> None:
@@ -595,5 +636,160 @@ def test_isolation_trends_kcal(world: World) -> None:
     post_log(alice, name="x", kcal=1234)
     pts = trends(bob, "kcal", 7)["points"]
     assert all(p["value"] is None for p in pts)
-    assert trends(bob, "kcal", 7)["summary"]["missing_days"] == 7
+    assert trends(bob, "kcal", 7)["summary"]["missing_days"] == 6  # 今天不计入（决议 5）
     assert trends(alice, "kcal", 7)["points"][-1]["intake"] == pytest.approx(1234)
+
+
+# ================================================================ 规格缺口决议
+
+
+def test_patch_servings_scales_kcal(world: World) -> None:
+    """决议 6：只改 servings 时 kcal = 原 kcal ÷ 原份数 × 新份数；同时传 kcal 则用传入值。"""
+    c = world.alice()
+    item = post_item(c, "米饭", 200)
+    log = post_log(c, food_item_id=item["id"], servings=1.5)  # 300
+    r = c.patch(f"/api/food/log/{log['id']}", json={"servings": 0.5})
+    assert r.status_code == 200, r.text
+    assert r.json()["servings"] == pytest.approx(0.5)
+    assert r.json()["kcal"] == pytest.approx(100)
+    manual = post_log(c, meal="dinner", name="汤", kcal=150, servings=2)
+    r = c.patch(f"/api/food/log/{manual['id']}", json={"servings": 3})
+    assert r.json()["kcal"] == pytest.approx(225)
+    r = c.patch(f"/api/food/log/{manual['id']}", json={"servings": 1, "kcal": 90})
+    assert r.json()["kcal"] == pytest.approx(90)
+    assert r.json()["servings"] == pytest.approx(1)
+    assert food(c)["energy"]["intake_kcal"] == pytest.approx(190)
+
+
+def test_energy_meals_structure(world: World) -> None:
+    """决议 8：meals = {breakfast|lunch|dinner|snack: {kcal, count}}，四个键都在。"""
+    c = world.alice()
+    empty = energy_json(world, c)["meals"]
+    assert empty == {m: {"kcal": 0, "count": 0} for m in ("breakfast", "lunch", "dinner", "snack")}
+    post_log(c, meal="breakfast", name="a", kcal=300)
+    post_log(c, meal="breakfast", name="b", kcal=150)
+    post_log(c, meal="snack", name="c", kcal=80)
+    for meals in (energy_json(world, c)["meals"], food(c)["energy"]["meals"]):
+        assert set(meals) == {"breakfast", "lunch", "dinner", "snack"}
+        assert meals["breakfast"]["kcal"] == pytest.approx(450)
+        assert meals["breakfast"]["count"] == 2
+        assert meals["snack"]["kcal"] == pytest.approx(80)
+        assert meals["snack"]["count"] == 1
+        assert meals["lunch"] == {"kcal": 0, "count": 0}
+        assert meals["dinner"] == {"kcal": 0, "count": 0}
+
+
+def test_deficit_null_when_no_logs(world: World) -> None:
+    """决议 7：没有记录（不完整）的天 deficit_kcal 为 null。"""
+    e = energy_json(world, world.alice(), Y)
+    assert e["complete"] is False
+    assert e["deficit_kcal"] is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"name": "x", "kcal": -1},
+        {"name": "x", "kcal": 10001},
+        {"name": "x", "kcal": 100, "servings": 0.05},
+        {"name": "x", "kcal": 100, "servings": 10.01},
+    ],
+)
+def test_log_value_ranges_422(world: World, body: dict[str, Any]) -> None:
+    """决议 9：kcal 0–10000；servings 0.1–10。"""
+    body = {"day": D.isoformat(), "meal": "lunch", **body}
+    assert world.alice().post("/api/food/log", json=body).status_code == 422
+
+
+@pytest.mark.parametrize("kcal", [0, 10000])
+def test_log_kcal_bounds_accepted(world: World, kcal: int) -> None:
+    assert post_log(world.alice(), name="x", kcal=kcal)["kcal"] == pytest.approx(kcal)
+
+
+@pytest.mark.parametrize(
+    "patch", [{"kcal": -1}, {"kcal": 10001}, {"day": "2026-11-19"}, {"day": "2026-11-18"}]
+)
+def test_patch_value_ranges_and_day_422(world: World, patch: dict[str, Any]) -> None:
+    """决议 9：PATCH 不能修改 day；kcal 范围同上。"""
+    c = world.alice()
+    log = post_log(c, name="x", kcal=100)
+    assert c.patch(f"/api/food/log/{log['id']}", json=patch).status_code == 422
+    logs = food(c)["logs"]
+    assert [(x["day"], x["kcal"]) for x in logs] == [(D.isoformat(), pytest.approx(100))]
+
+
+def test_patch_delete_old_log_422(world: World) -> None:
+    """决议 9：修改、删除只允许 7 天内（含今天）的记录，超出返回 422。"""
+    a = world.a.id
+    ns = nutrition_store(world.store)
+    old_day = D - timedelta(days=7)
+    old = ns.add_log(a, old_day, "lunch", "旧", 500)
+    edge = ns.add_log(a, D - timedelta(days=6), "lunch", "边界", 400)
+    c = world.alice()
+    assert c.patch(f"/api/food/log/{old}", json={"kcal": 1}).status_code == 422
+    assert c.delete(f"/api/food/log/{old}").status_code == 422
+    rows = ns.logs(a, old_day)
+    assert len(rows) == 1
+    assert (rows[0]["kcal"] if isinstance(rows[0], dict) else rows[0].kcal) == pytest.approx(500)
+    assert c.patch(f"/api/food/log/{edge}", json={"kcal": 1}).status_code == 200
+    assert c.delete(f"/api/food/log/{edge}").status_code in DELETED
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"weight_kg": 19.9},
+        {"weight_kg": 300.1},
+        {"weight_kg": 70, "body_fat_pct": 0.5},
+        {"weight_kg": 70, "body_fat_pct": 70.5},
+    ],
+)
+def test_weight_value_ranges_422(world: World, body: dict[str, Any]) -> None:
+    """决议 9：weight_kg 20–300；body_fat_pct 1–70。"""
+    c = world.alice()
+    assert c.post("/api/weight", json=body).status_code == 422
+    assert all(p["value"] is None for p in trends(c, "weight", 7)["points"])
+
+
+@pytest.mark.parametrize(
+    "body", [{"weight_kg": 20}, {"weight_kg": 300}, {"weight_kg": 70, "body_fat_pct": 1},
+             {"weight_kg": 70, "body_fat_pct": 70}]
+)  # fmt: skip
+def test_weight_bounds_accepted(world: World, body: dict[str, Any]) -> None:
+    assert world.alice().post("/api/weight", json=body).status_code in OK
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"target_kg": 19, "weekly_rate_kg": 0.5},
+        {"target_kg": 301, "weekly_rate_kg": 0.5},
+        {"target_kg": 65, "weekly_rate_kg": -0.1},
+        {"target_kg": 65, "weekly_rate_kg": 1.01},
+    ],
+)
+def test_goal_value_ranges_422(world: World, body: dict[str, Any]) -> None:
+    """决议 9：target_kg 20–300 或 null；weekly_rate_kg 0–1.0。"""
+    c = world.alice()
+    assert c.put("/api/goal", json=body).status_code == 422
+    goal = c.get("/api/goal").json()
+    assert goal["target_kg"] is None
+    assert goal["weekly_rate_kg"] == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"target_kg": None, "weekly_rate_kg": 0},
+        {"target_kg": 20, "weekly_rate_kg": 1.0},
+        {"target_kg": 300, "weekly_rate_kg": 0.25},
+    ],
+)
+def test_goal_bounds_accepted(world: World, body: dict[str, Any]) -> None:
+    c = world.alice()
+    assert c.put("/api/goal", json=body).status_code == 200
+    goal = c.get("/api/goal").json()
+    assert goal["target_kg"] == (
+        None if body["target_kg"] is None else pytest.approx(body["target_kg"])
+    )
+    assert goal["weekly_rate_kg"] == pytest.approx(body["weekly_rate_kg"])

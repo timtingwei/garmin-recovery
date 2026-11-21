@@ -31,6 +31,7 @@ from webworld import TZ_A, D, World, local_dt, make_world, utc_str
 from garmin_recovery.storage.db import Store
 
 LOSS = 500 / KCAL_PER_KG
+Y = D - timedelta(days=1)
 
 
 @pytest.fixture
@@ -202,17 +203,20 @@ def test_energy_day_no_logs(world: World) -> None:
     e = energy(world)
     assert e.intake_kcal == 0
     assert e.complete is False
+    assert e.deficit_kcal is None  # 决议 7
+    assert set(e.meals) == set(MEALS)
+    assert all(e.meals[m] == {"kcal": 0, "count": 0} for m in MEALS)  # 决议 8
     assert e.burn_kcal == 2000
     assert e.status == "under"
 
 
 def test_energy_day_basic_fields(world: World, ns: Any) -> None:
-    """A：消耗固定 2500，k = 1（没有校准数据），默认每周 0.5 kg → 建议 1950。"""
+    """A：消耗固定 2500，k = 1（没有校准数据），默认每周 0.5 kg → 建议 1950。用昨天（Y）。"""
     a = world.a.id
     set_burn(world.store, a, days_back(60), 2500)
-    ns.add_log(a, D, "breakfast", "x", 400)
-    ns.add_log(a, D, "lunch", "y", 700)
-    e = energy(world)
+    ns.add_log(a, Y, "breakfast", "x", 400)
+    ns.add_log(a, Y, "lunch", "y", 700)
+    e = energy(world, Y)
     assert e.intake_kcal == pytest.approx(1100)
     assert e.burn_kcal == 2500
     assert abs(e.suggested_kcal - 1950) <= 1
@@ -222,7 +226,10 @@ def test_energy_day_basic_fields(world: World, ns: Any) -> None:
     assert e.status == "under"
     assert e.floor_applied is False
     assert e.complete is True
-    assert e.meals is not None
+    assert e.meals["breakfast"] == {"kcal": pytest.approx(400), "count": 1}
+    assert e.meals["lunch"] == {"kcal": pytest.approx(700), "count": 1}
+    assert e.meals["dinner"] == {"kcal": 0, "count": 0}
+    assert e.meals["snack"] == {"kcal": 0, "count": 0}
 
 
 def test_energy_day_status_boundary(world: World, ns: Any) -> None:
@@ -265,23 +272,36 @@ def test_energy_day_floor_for_female(world: World, ns: Any) -> None:
 
 
 def test_energy_day_avg_burn_ignores_missing_days(world: World) -> None:
-    """B 只有 10 天消耗数据（3000 + i）：14 天平均只算有数据的天，缺失不当成 0。"""
+    """B 只有 10 天消耗数据（3000 + i）：14 天平均只算有数据的天，缺失不当成 0。
+    决议 2：窗口 D−14 … D−1，有数据的是 D−9 … D−1，平均 3005 → 建议 2455。"""
     e = energy(world, D, world.b.id)
-    # 最近 14 天有数据的是 D−9 … D−1（或含 D）：平均 ≈ 3005 / 3004.5
-    assert 3004.5 - 550 - 1.5 <= e.suggested_kcal <= 3005 - 550 + 1.5
+    assert abs(e.suggested_kcal - 2455) <= 1
     assert e.floor_applied is False
+
+
+def test_energy_day_avg_burn_window_is_previous_14_days(world: World) -> None:
+    """决议 2：14 天平均消耗 = D−14 … D−1，不含当天，也不含 D−15。
+    D−14 … D−1 为 2500，D 和 D−15 为 9000：正确口径 1950；含当天的口径 ≈ 2414。"""
+    a = world.a.id
+    set_burn(world.store, a, days_back(60), 9000)
+    set_burn(world.store, a, days_back(14, D - timedelta(days=1)), 2500)
+    e = energy(world)
+    assert abs(e.suggested_kcal - 1950) <= 1
+    e_y = energy(world, Y)  # Y 的窗口是 D−15 … D−2：含一天 9000
+    assert abs(e_y.suggested_kcal - round((13 * 2500 + 9000) / 14 - 550)) <= 1
 
 
 def test_energy_day_incomplete_flag(world: World, ns: Any) -> None:
     a = world.a.id
-    ns.add_log(a, D, "lunch", "x", 500)
-    assert energy(world).complete is True
-    ns.set_incomplete(a, D, True)
-    e = energy(world)
+    ns.add_log(a, Y, "lunch", "x", 500)
+    assert energy(world, Y).complete is True
+    ns.set_incomplete(a, Y, True)
+    e = energy(world, Y)
     assert e.complete is False
     assert e.intake_kcal == pytest.approx(500)  # 摄入照常显示
-    ns.set_incomplete(a, D, False)
-    assert energy(world).complete is True
+    assert e.deficit_kcal is None  # 决议 7
+    ns.set_incomplete(a, Y, False)
+    assert energy(world, Y).complete is True
 
 
 def test_energy_day_updates_after_change(world: World, ns: Any) -> None:

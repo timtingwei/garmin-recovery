@@ -292,3 +292,23 @@ def test_energy_docstrings_document_formulas() -> None:
     doc = (inspect.getdoc(E().suggested_intake) or "").replace(",", "")
     assert "7700" in doc
     assert "1200" in doc and "1500" in doc
+
+
+@pytest.mark.parametrize(
+    ("sex", "floor_kcal"),
+    [("female", 1200), ("Female", 1200), ("male", 1500), (None, 1500), ("UNKNOWN", 1500)],
+)
+def test_suggested_intake_floor_by_sex_case_insensitive(sex: str | None, floor_kcal: int) -> None:
+    """决议 3：不区分大小写；FEMALE 用 1200，其他（MALE、None、未知）用 1500。"""
+    assert E().suggested_intake(1600.0, 1.0, 1.0, sex) == (floor_kcal, True)
+
+
+@pytest.mark.parametrize("sex", ["MALE", None, "unknown"])
+def test_suggested_intake_equal_to_1500_floor_not_applied(sex: str | None) -> None:
+    """决议 3：结果正好等于下限时 floor_applied = False（2050 − 550 = 1500）。"""
+    assert E().suggested_intake(2050.0, 1.0, 0.5, sex) == (1500, False)
+
+
+def test_suggested_intake_none_sex_between_floors() -> None:
+    """None 用 1500：1300 低于 1500 → 触发。"""
+    assert E().suggested_intake(1850.0, 1.0, 0.5, None) == (1500, True)
