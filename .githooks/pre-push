@@ -5,7 +5,7 @@
 
 while read -r local_ref local_sha remote_ref remote_sha; do
   if [ "$remote_ref" = "refs/heads/main" ] && [ "${ALLOW_MAIN_PUSH:-0}" != "1" ]; then
-    echo "✗ 禁止直接推送到 main。请在功能分支上提交，然后创建 PR（/handoff）。" >&2
+    echo "✗ 禁止直接推送到 main。请在功能分支上提交，然后创建 PR（见 docs/workflow.md）。" >&2
     echo "  如确有必要：ALLOW_MAIN_PUSH=1 git push ..." >&2
     exit 1
   fi
