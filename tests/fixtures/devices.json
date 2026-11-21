@@ -1,0 +1,14 @@
+[
+  {
+    "deviceId": 3456789012,
+    "unitId": 3456789012,
+    "productDisplayName": "Fictional Watch 6",
+    "displayName": "Fictional Watch",
+    "shortName": "FW6",
+    "deviceTypeSimpleName": "Fictional Watch 6",
+    "partNumber": "000-00000-00",
+    "primary": true,
+    "hasOpticalHeartRate": true,
+    "wellness": true
+  }
+]

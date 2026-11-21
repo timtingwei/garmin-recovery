@@ -1,0 +1,25 @@
+{
+  "dailyWeightSummaries": [
+    {
+      "summaryDate": "2026-11-20",
+      "numOfWeightEntries": 3,
+      "latestWeight": {"samplePk": 900002, "date": 1795131000000, "calendarDate": "2026-11-20", "weight": 65000.0, "bmi": 22.5, "bodyFat": 22.5, "timestampGMT": 1795102200000, "sourceType": "MANUAL"},
+      "allWeightMetrics": [
+        {"samplePk": 900002, "date": 1795131000000, "calendarDate": "2026-11-20", "weight": 65000.0, "bmi": 22.5, "bodyFat": 22.5, "bodyWater": null, "boneMass": null, "muscleMass": null, "physiqueRating": null, "visceralFat": null, "metabolicAge": null, "timestampGMT": 1795102200000, "sourceType": "MANUAL"},
+        "garbage-entry",
+        {"samplePk": 900003, "calendarDate": "2026-11-20", "sourceType": "MANUAL"}
+      ]
+    },
+    {
+      "summaryDate": "2026-11-19",
+      "numOfWeightEntries": 1,
+      "latestWeight": {"samplePk": 900001, "date": 1795074000000, "calendarDate": "2026-11-19", "weight": 65400.0, "bmi": 22.6, "bodyFat": null, "timestampGMT": 1795045200000, "sourceType": "MANUAL"},
+      "allWeightMetrics": [
+        {"samplePk": 900001, "date": 1795074000000, "calendarDate": "2026-11-19", "weight": 65400.0, "bmi": 22.6, "bodyFat": null, "bodyWater": null, "boneMass": null, "muscleMass": null, "physiqueRating": null, "visceralFat": null, "metabolicAge": null, "timestampGMT": 1795045200000, "sourceType": "MANUAL"}
+      ]
+    }
+  ],
+  "totalAverage": {"from": 1795046400000, "until": 1795132799999, "weight": 65200.0, "bmi": 22.55, "bodyFat": 22.5, "bodyWater": null, "boneMass": null, "muscleMass": null, "physiqueRating": null, "visceralFat": null, "metabolicAge": null},
+  "previousDateWeight": null,
+  "nextDateWeight": null
+}

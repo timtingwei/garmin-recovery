@@ -1,0 +1,87 @@
+{
+  "id": 100001,
+  "userData": {
+    "gender": "MALE",
+    "weight": 65000.0,
+    "height": 178.0,
+    "timeFormat": "time_twenty_four_hr",
+    "birthDate": "1990-05-17",
+    "measurementSystem": "metric",
+    "activityLevel": null,
+    "handedness": "RIGHT",
+    "powerFormat": {
+      "formatId": 30,
+      "formatKey": "bpm",
+      "minFraction": 0,
+      "maxFraction": 0,
+      "groupingUsed": true,
+      "displayFormat": null
+    },
+    "heartRateFormat": {
+      "formatId": 30,
+      "formatKey": "bpm",
+      "minFraction": 0,
+      "maxFraction": 0,
+      "groupingUsed": false,
+      "displayFormat": null
+    },
+    "firstDayOfWeek": {
+      "dayId": 2,
+      "dayName": "monday",
+      "sortOrder": 2,
+      "isPossibleFirstDay": true
+    },
+    "vo2MaxRunning": 52.0,
+    "vo2MaxCycling": null,
+    "lactateThresholdSpeed": null,
+    "lactateThresholdHeartRate": null,
+    "diveNumber": null,
+    "intensityMinutesCalcMethod": "AUTO",
+    "moderateIntensityMinutesHrZone": 3,
+    "vigorousIntensityMinutesHrZone": 4,
+    "hydrationMeasurementUnit": "milliliter",
+    "hydrationContainers": [],
+    "hydrationAutoGoalEnabled": true,
+    "firstbeatMaxStressScore": null,
+    "firstbeatCyclingLtTimestamp": null,
+    "firstbeatRunningLtTimestamp": null,
+    "thresholdHeartRateAutoDetected": null,
+    "ftpAutoDetected": null,
+    "trainingStatusPausedDate": null,
+    "weatherLocation": {
+      "useFixedLocation": false,
+      "latitude": null,
+      "longitude": null,
+      "locationName": null,
+      "isoCountryCode": null,
+      "postalCode": null
+    },
+    "golfDistanceUnit": "statute_us",
+    "golfElevationUnit": null,
+    "golfSpeedUnit": null,
+    "externalBottomTime": null,
+    "availableTrainingDays": [
+      "MONDAY",
+      "WEDNESDAY"
+    ],
+    "preferredLongTrainingDays": [
+      "SATURDAY",
+      "SUNDAY"
+    ],
+    "virtualCaddieDataSource": null,
+    "numberDivesAutomatically": null,
+    "firstbeatRowingLtTimestamp": null,
+    "lactateThresholdRowingPace": null,
+    "lactateThresholdHeartRateRowing": null,
+    "lactateThresholdHeartRateCycling": null,
+    "wtrPrimaryActivityType": null
+  },
+  "userSleep": {
+    "sleepTime": 80400,
+    "defaultSleepTime": false,
+    "wakeTime": 23400,
+    "defaultWakeTime": false
+  },
+  "connectDate": null,
+  "sourceType": null
+}

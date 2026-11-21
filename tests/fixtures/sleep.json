@@ -1,0 +1,91 @@
+{
+  "dailySleepDTO": {
+    "id": 1795097100000,
+    "userProfilePK": 100001,
+    "calendarDate": "2026-11-20",
+    "sleepTimeSeconds": 25200,
+    "napTimeSeconds": 0,
+    "sleepWindowConfirmed": true,
+    "sleepWindowConfirmationType": "enhanced_confirmed_final",
+    "sleepStartTimestampGMT": 1795097100000,
+    "sleepEndTimestampGMT": 1795123500000,
+    "sleepStartTimestampLocal": 1795068300000,
+    "sleepEndTimestampLocal": 1795094700000,
+    "autoSleepStartTimestampGMT": null,
+    "autoSleepEndTimestampGMT": null,
+    "sleepQualityTypePK": null,
+    "sleepResultTypePK": null,
+    "unmeasurableSleepSeconds": 0,
+    "deepSleepSeconds": 5400,
+    "lightSleepSeconds": 12600,
+    "remSleepSeconds": 7200,
+    "awakeSleepSeconds": 1200,
+    "deviceRemCapable": true,
+    "retro": false,
+    "sleepFromDevice": true,
+    "averageRespirationValue": 14.5,
+    "lowestRespirationValue": 11.0,
+    "highestRespirationValue": 19.0,
+    "awakeCount": 1,
+    "avgSleepStress": 15.0,
+    "ageGroup": "ADULT",
+    "sleepScoreFeedback": "POSITIVE_LONG_AND_DEEP",
+    "sleepScoreInsight": "NONE",
+    "sleepScorePersonalizedInsight": "NOT_AVAILABLE",
+    "sleepScores": {
+      "totalDuration": {"qualifierKey": "GOOD", "optimalStart": 28800.0, "optimalEnd": 28800.0},
+      "stress": {"qualifierKey": "EXCELLENT", "optimalStart": 0.0, "optimalEnd": 15.0},
+      "awakeCount": {"qualifierKey": "GOOD", "optimalStart": 0.0, "optimalEnd": 1.0},
+      "overall": {"value": 82, "qualifierKey": "GOOD"},
+      "remPercentage": {"value": 29, "qualifierKey": "EXCELLENT", "optimalStart": 21.0, "optimalEnd": 31.0, "idealStartInSeconds": 5292.0, "idealEndInSeconds": 7812.0},
+      "restlessness": {"qualifierKey": "GOOD", "optimalStart": 0.0, "optimalEnd": 5.0},
+      "lightPercentage": {"value": 50, "qualifierKey": "GOOD", "optimalStart": 30.0, "optimalEnd": 64.0, "idealStartInSeconds": 7560.0, "idealEndInSeconds": 16128.0},
+      "deepPercentage": {"value": 21, "qualifierKey": "EXCELLENT", "optimalStart": 16.0, "optimalEnd": 33.0, "idealStartInSeconds": 4032.0, "idealEndInSeconds": 8316.0}
+    },
+    "sleepVersion": 2
+  },
+  "sleepMovement": [
+    {"startGMT": "2026-11-19T14:05:00.0", "endGMT": "2026-11-19T14:06:00.0", "activityLevel": 0.4},
+    {"startGMT": "2026-11-19T14:06:00.0", "endGMT": "2026-11-19T14:07:00.0", "activityLevel": 0.2}
+  ],
+  "remSleepData": true,
+  "sleepLevels": [
+    {"startGMT": "2026-11-19T14:05:00.0", "endGMT": "2026-11-19T14:40:00.0", "activityLevel": 1.0},
+    {"startGMT": "2026-11-19T14:40:00.0", "endGMT": "2026-11-19T15:30:00.0", "activityLevel": 0.0}
+  ],
+  "sleepRestlessMoments": [
+    {"value": 1, "startGMT": 1795100000000},
+    {"value": 1, "startGMT": 1795110000000}
+  ],
+  "restlessMomentsCount": 2,
+  "wellnessEpochRespirationDataDTOList": [
+    {"startTimeGMT": 1795097100000, "respirationValue": 14.0},
+    {"startTimeGMT": 1795097220000, "respirationValue": 15.0}
+  ],
+  "wellnessEpochRespirationAveragesList": [
+    {"epochEndTimestampGmt": 1795100700000, "respirationAverageValue": 14.2, "respirationHighValue": null, "respirationLowValue": null},
+    {"epochEndTimestampGmt": 1795104300000, "respirationAverageValue": 14.8, "respirationHighValue": 17.0, "respirationLowValue": 12.0}
+  ],
+  "respirationVersion": 200,
+  "sleepHeartRate": [
+    {"value": 53, "startGMT": 1795097100000},
+    {"value": 51, "startGMT": 1795097220000}
+  ],
+  "sleepStress": [
+    {"value": 14, "startGMT": 1795097100000},
+    {"value": 12, "startGMT": 1795097280000}
+  ],
+  "sleepBodyBattery": [
+    {"value": 30, "startGMT": 1795097100000},
+    {"value": 31, "startGMT": 1795097280000}
+  ],
+  "skinTempDataExists": false,
+  "hrvData": [
+    {"value": 47.0, "startGMT": 1795097400000},
+    {"value": 53.0, "startGMT": 1795097700000}
+  ],
+  "avgOvernightHrv": 50.0,
+  "hrvStatus": "BALANCED",
+  "bodyBatteryChange": 55,
+  "restingHeartRate": 52
+}
