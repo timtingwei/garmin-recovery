@@ -19,9 +19,9 @@ from typing import Any
 
 import pytest
 from fakes import DAILY_KINDS, daily_payload, load
-from garmin_recovery.storage.db import Store
 
 from garmin_recovery.ingest import parse
+from garmin_recovery.storage.db import Store
 
 DAY = date(2026, 11, 20)
 TZ = "Asia/Shanghai"

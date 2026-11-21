@@ -15,12 +15,12 @@ from typing import Any
 
 import pytest
 from fakes import DAILY_KINDS, FakeSleep, FakeSource, daily_payload, load, source_and_sleep
-from garmin_recovery.ingest.source import AuthExpired, RateLimited
-from garmin_recovery.storage.db import Store
-from garmin_recovery.sync import SyncResult, backfill_account, import_raw_dir, sync_account
 
 from garmin_recovery import sync
 from garmin_recovery.ingest import source as source_mod
+from garmin_recovery.ingest.source import AuthExpired, RateLimited
+from garmin_recovery.storage.db import Store
+from garmin_recovery.sync import SyncResult, backfill_account, import_raw_dir, sync_account
 
 TODAY = date(2026, 11, 20)
 TABLES = (
