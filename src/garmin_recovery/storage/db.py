@@ -318,6 +318,15 @@ class Store:
         rows = self.db.execute(f"{sql} ORDER BY {order}", params).fetchall()
         return [dict(r) for r in rows]
 
+    def query_hr(self, account_id: int, start_utc: str, end_utc: str) -> list[tuple[str, int]]:
+        """[start_utc, end_utc) 内的心率点 (ts_utc, bpm)，按时间排序（UTC 字符串）。"""
+        rows = self.db.execute(
+            "SELECT ts_utc, bpm FROM hr_sample WHERE account_id = ? AND ts_utc >= ? AND ts_utc < ? "
+            "ORDER BY ts_utc",
+            (account_id, start_utc, end_utc),
+        ).fetchall()
+        return [(r["ts_utc"], r["bpm"]) for r in rows]
+
     def log_sync(
         self,
         account_id: int,
