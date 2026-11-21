@@ -9,7 +9,7 @@ import dataclasses
 import json
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -18,7 +18,9 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 
+from garmin_recovery.nutrition.store import NutritionStore
 from garmin_recovery.report.daily import daily_summary
+from garmin_recovery.report.energy import energy_day, kcal_trend, weight_trend
 from garmin_recovery.storage.db import Store
 from garmin_recovery.sync import local_today
 from garmin_recovery.web import trends as trends_mod
@@ -46,6 +48,61 @@ class SettingsPatch(BaseModel):
     show_food: StrictBool | None = None
     show_recovery: StrictBool | None = None
     base_sleep_hours: Annotated[float, Field(gt=0, le=24)] | None = None
+
+
+Meal = Literal["breakfast", "lunch", "dinner", "snack"]
+Kcal = Annotated[float, Field(ge=0, le=10000)]
+Servings = Annotated[float, Field(ge=0.1, le=10)]
+Macro = Annotated[float, Field(ge=0, le=1000)]
+BACKFILL_DAYS = 7
+
+
+class LogBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    day: date
+    meal: Meal
+    name: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)] | None
+    ) = None  # noqa: E501
+    kcal: Kcal | None = None
+    servings: Servings = 1.0
+    food_item_id: int | None = None
+    save_as_item: StrictBool = False
+    protein_g: Macro | None = None
+    fat_g: Macro | None = None
+    carbs_g: Macro | None = None
+
+
+class LogPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    meal: Meal | None = None
+    kcal: Kcal | None = None
+    servings: Servings | None = None
+
+
+class ItemBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    kcal_per_serving: Kcal
+    serving_desc: Annotated[str, StringConstraints(max_length=40)] | None = None
+
+
+class DayBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    incomplete: StrictBool
+
+
+class WeightBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    weight_kg: Annotated[float, Field(ge=20, le=300)]
+    body_fat_pct: Annotated[float, Field(ge=1, le=70)] | None = None
+    time: datetime | None = None
+
+
+class GoalBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    target_kg: Annotated[float, Field(ge=20, le=300)] | None = None
+    weekly_rate_kg: Annotated[float, Field(ge=0, le=1.0)]
 
 
 def _jsonable(obj: Any) -> Any:
@@ -169,7 +226,7 @@ def create_app(
             store, user.account_id, day, base_sleep_hours=user.settings["base_sleep_hours"]
         )
         body: dict[str, Any] = _jsonable(summary)
-        body["energy"] = None  # 热量环在 nutrition-weight PR 中提供
+        body["energy"] = _jsonable(energy_day(store, user.account_id, day))
         # 当天的原始值（详情卡片显示用）
         hrv = store.query(user.account_id, "daily_hrv", start=day, end=day)
         stats = store.query(user.account_id, "daily_stats", start=day, end=day)
@@ -182,8 +239,14 @@ def create_app(
     @app.get("/api/trends")
     async def trends(request: Request, metric: str | None = None, days: str | None = None) -> Any:
         user = current(request)
-        if metric in trends_mod.NOT_YET:
-            return JSONResponse({"detail": "metric_not_available"}, status_code=422)
+        if metric in ("kcal", "weight") and days in {str(d) for d in trends_mod.DAYS}:
+            day_end = today_of(user)
+            start = day_end - timedelta(days=int(days) - 1)
+            if metric == "kcal":
+                data = kcal_trend(store, user.account_id, start, day_end, day_end)
+            else:
+                data = weight_trend(store, user.account_id, start, day_end)
+            return {"metric": metric, "days": int(days), **data}
         if metric not in trends_mod.METRICS:
             return JSONResponse({"detail": "invalid_metric"}, status_code=422)
         if days not in {str(d) for d in trends_mod.DAYS}:
@@ -230,6 +293,126 @@ def create_app(
         body.update({"distance_m": None, "hr_zones": sorted(zones, key=lambda z: z["zone"]),
                      "strain": strain})  # fmt: skip
         return body
+
+    # ------------------------------------------------------------ 饮食与体重
+    nutrition = NutritionStore(store)
+
+    def editable(user: User, day: date) -> None:
+        """只能记录、修改过去 7 天内（含今天，按账号时区）的饮食。"""
+        today = today_of(user)
+        if not today - timedelta(days=BACKFILL_DAYS - 1) <= day <= today:
+            raise HTTPException(422, "day_out_of_range")
+
+    def owned_log(user: User, log_id: int) -> dict[str, Any]:
+        try:
+            return nutrition.log(user.account_id, log_id)
+        except KeyError:
+            raise HTTPException(404, "not found") from None
+
+    @app.get("/api/food")
+    async def food(request: Request, date: str | None = None) -> Any:
+        user = current(request)
+        day = _parse_day(date) if date else today_of(user)
+        e = energy_day(store, user.account_id, day)
+        return {
+            "day": day.isoformat(),
+            "logs": nutrition.logs(user.account_id, day),
+            "items": nutrition.items(user.account_id),
+            "incomplete": day.isoformat() in nutrition.incomplete_days(user.account_id),
+            "energy": _jsonable(e),
+        }
+
+    @app.post("/api/food/log")
+    async def add_log(request: Request, body: LogBody) -> Any:
+        user = current(request)
+        editable(user, body.day)
+        if body.food_item_id is not None:
+            try:
+                item = nutrition.item(user.account_id, body.food_item_id)
+            except KeyError:
+                raise HTTPException(404, "food item not found") from None
+            name, kcal = item["name"], item["kcal_per_serving"] * body.servings
+        else:
+            if body.name is None or body.kcal is None:
+                raise HTTPException(422, "name and kcal are required")
+            name, kcal = body.name, body.kcal
+        log_id = nutrition.add_log(
+            user.account_id, body.day, body.meal, name, kcal, body.servings,
+            food_item_id=body.food_item_id, protein_g=body.protein_g, fat_g=body.fat_g,
+            carbs_g=body.carbs_g,
+        )  # fmt: skip
+        if body.save_as_item and body.food_item_id is None:
+            nutrition.add_item(
+                user.account_id, name, kcal / body.servings, use_count=1,
+                protein_g=body.protein_g, fat_g=body.fat_g, carbs_g=body.carbs_g,
+            )  # fmt: skip
+        return JSONResponse(nutrition.log(user.account_id, log_id), status_code=201)
+
+    @app.patch("/api/food/log/{log_id}")
+    async def patch_log(request: Request, log_id: int, body: LogPatch) -> Any:
+        user = current(request)
+        log = owned_log(user, log_id)
+        editable(user, date.fromisoformat(log["day"]))
+        changes = body.model_dump(exclude_unset=True)
+        if any(v is None for v in changes.values()):
+            raise HTTPException(422, "fields cannot be null")
+        return nutrition.update_log(user.account_id, log_id, **changes)
+
+    @app.delete("/api/food/log/{log_id}")
+    async def delete_log(request: Request, log_id: int) -> Response:
+        user = current(request)
+        log = owned_log(user, log_id)
+        editable(user, date.fromisoformat(log["day"]))
+        nutrition.delete_log(user.account_id, log_id)
+        return Response(status_code=204)
+
+    @app.put("/api/food/day/{day}")
+    async def set_day(request: Request, day: str, body: DayBody) -> Any:
+        user = current(request)
+        d = _parse_day(day)
+        editable(user, d)
+        nutrition.set_incomplete(user.account_id, d, body.incomplete)
+        return {"day": d.isoformat(), "incomplete": body.incomplete}
+
+    @app.get("/api/food/items")
+    async def list_items(request: Request) -> Any:
+        return {"items": nutrition.items(current(request).account_id)}
+
+    @app.post("/api/food/items")
+    async def add_item(request: Request, body: ItemBody) -> Any:
+        user = current(request)
+        item_id = nutrition.add_item(
+            user.account_id, body.name, body.kcal_per_serving, body.serving_desc
+        )
+        return JSONResponse(nutrition.item(user.account_id, item_id), status_code=201)
+
+    @app.delete("/api/food/items/{item_id}")
+    async def delete_item(request: Request, item_id: int) -> Response:
+        try:
+            nutrition.delete_item(current(request).account_id, item_id)
+        except KeyError:
+            raise HTTPException(404, "not found") from None
+        return Response(status_code=204)
+
+    @app.post("/api/weight")
+    async def add_weight(request: Request, body: WeightBody) -> Any:
+        user = current(request)
+        t = body.time or clock()
+        if t.tzinfo is None:
+            raise HTTPException(422, "time must include a timezone")
+        ts = t.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        nutrition.add_weight(user.account_id, ts, body.weight_kg, body.body_fat_pct)
+        return JSONResponse({"ts_utc": ts, "weight_kg": body.weight_kg}, status_code=201)
+
+    @app.get("/api/goal")
+    async def get_goal(request: Request) -> Any:
+        return nutrition.get_goal(current(request).account_id)
+
+    @app.put("/api/goal")
+    async def put_goal(request: Request, body: GoalBody) -> Any:
+        user = current(request)
+        nutrition.set_goal(user.account_id, body.target_kg, body.weekly_rate_kg)
+        return nutrition.get_goal(user.account_id)
 
     # ------------------------------------------------------------ 管理员
     @app.get("/api/family/status")

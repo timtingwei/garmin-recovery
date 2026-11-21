@@ -1,0 +1,219 @@
+"""热量和体重的组装（读 Store + NutritionStore，调用 metrics.energy 纯函数）。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from garmin_recovery.metrics.energy import calibration, ema, suggested_intake
+from garmin_recovery.nutrition.store import MEALS, NutritionStore
+from garmin_recovery.storage.db import Store
+
+BURN_DAYS = 14
+CAL_DAYS = 28
+
+
+@dataclass(frozen=True)
+class EnergyDay:
+    day: date
+    intake_kcal: float
+    burn_kcal: int | None
+    suggested_kcal: int | None
+    remaining_kcal: float | None
+    deficit_kcal: float | None
+    ratio: float | None
+    status: str  # under（≤ 100%）/ over（> 100%）
+    floor_applied: bool
+    complete: bool
+    meals: dict[str, dict[str, float]]
+    calibration_k: float
+    calibration_reason: str | None
+
+
+@dataclass(frozen=True)
+class WeightPoint:
+    day: date
+    weight_kg: float | None
+    trend_kg: float | None
+
+
+def _tz(store: Store, account_id: int) -> ZoneInfo:
+    acc = store.get_account_by_id(account_id)
+    if acc is None:
+        raise ValueError(f"account {account_id} does not exist")
+    return ZoneInfo(acc.timezone)
+
+
+def _parse(ts: str) -> datetime:
+    return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(UTC)
+
+
+def daily_weights(store: Store, account_id: int) -> dict[date, float]:
+    """每天（账号本地日期）本地时间最早的一次称重；同一时刻 Garmin 和手动都有时以手动为准。"""
+    zone = _tz(store, account_id)
+    best: dict[date, tuple[datetime, int, float]] = {}  # (时间, 优先级 0=手动 1=Garmin, 体重)
+    entries = [(r["ts_utc"], 1, r["weight_kg"]) for r in store.query(account_id, "weigh_in")]
+    entries += [
+        (r["ts_utc"], 0, r["weight_kg"]) for r in NutritionStore(store).manual_weights(account_id)
+    ]
+    for ts, prio, kg in entries:
+        if kg is None:
+            continue
+        t = _parse(ts)
+        d = t.astimezone(zone).date()
+        cand = (t, prio, kg)
+        if d not in best or cand[:2] < best[d][:2]:
+            best[d] = cand
+    return {d: v[2] for d, v in best.items()}
+
+
+def weight_series(store: Store, account_id: int, start: date, end: date) -> list[WeightPoint]:
+    """[start, end] 每天：当天称重（或 None）和趋势值（EMA，包含区间开始之前的称重）。"""
+    weights = daily_weights(store, account_id)
+    first = min([*weights.keys(), start])
+    days = [first + timedelta(days=i) for i in range((end - first).days + 1)]
+    trend = dict(zip(days, ema([weights.get(d) for d in days]), strict=True))
+    out = []
+    d = start
+    while d <= end:
+        out.append(WeightPoint(d, weights.get(d), trend.get(d)))
+        d += timedelta(days=1)
+    return out
+
+
+class _Energy:
+    """一次加载，供 energy_day 和 kcal 趋势逐日计算。"""
+
+    def __init__(self, store: Store, account_id: int, start: date, end: date) -> None:
+        self.store, self.account_id = store, account_id
+        self.ns = NutritionStore(store)
+        lo = start - timedelta(days=CAL_DAYS + 1)
+        self.burn = {
+            date.fromisoformat(r["day"]): r["total_kcal"]
+            for r in store.query(account_id, "daily_stats", start=lo, end=end)
+        }
+        self.logs: dict[date, list[dict[str, Any]]] = {}
+        for r in self.ns.logs_between(account_id, lo, end):
+            self.logs.setdefault(date.fromisoformat(r["day"]), []).append(r)
+        self.flagged = {date.fromisoformat(d) for d in self.ns.incomplete_days(account_id)}
+        prof = store.query(account_id, "profile")
+        self.sex = prof[0]["sex"] if prof else None
+        self.goal = self.ns.get_goal(account_id)
+        self.weights = weight_series(store, account_id, lo, end)
+        self.trend = {p.day: p.trend_kg for p in self.weights}
+
+    def intake(self, d: date) -> float | None:
+        logs = self.logs.get(d)
+        return None if not logs else float(sum(x["kcal"] for x in logs))
+
+    def complete(self, d: date) -> bool:
+        return bool(self.logs.get(d)) and d not in self.flagged
+
+    def suggestion(self, day: date) -> tuple[int | None, bool, float, str | None]:
+        past = [day - timedelta(days=k) for k in range(BURN_DAYS, 0, -1)]
+        burns = [self.burn[d] for d in past if self.burn.get(d) is not None]
+        win = [day - timedelta(days=k) for k in range(CAL_DAYS, 0, -1)]
+        comp = [self.complete(d) for d in win]
+        k, reason = calibration(
+            [self.intake(d) if c else None for d, c in zip(win, comp, strict=True)],
+            [self.burn.get(d) if c else None for d, c in zip(win, comp, strict=True)],
+            [self.trend.get(win[0] - timedelta(days=1)), *[self.trend.get(d) for d in win]],
+            comp,
+        )
+        if not burns:
+            return None, False, k, reason
+        kcal, floor = suggested_intake(
+            sum(burns) / len(burns), k, self.goal["weekly_rate_kg"], self.sex
+        )
+        return kcal, floor, k, reason
+
+    def day(self, d: date) -> EnergyDay:
+        intake = self.intake(d) or 0.0
+        complete = self.complete(d)
+        burn = self.burn.get(d)
+        suggested, floor, k, reason = self.suggestion(d)
+        meals = {m: {"kcal": 0.0, "count": 0} for m in MEALS}
+        for x in self.logs.get(d, []):
+            meals[x["meal"]]["kcal"] += x["kcal"]
+            meals[x["meal"]]["count"] += 1
+        return EnergyDay(
+            day=d,
+            intake_kcal=intake,
+            burn_kcal=burn,
+            suggested_kcal=suggested,
+            remaining_kcal=None if suggested is None else suggested - intake,
+            deficit_kcal=intake - burn if complete and burn is not None else None,
+            ratio=None if not suggested else intake / suggested,
+            status="over" if suggested is not None and intake > suggested else "under",
+            floor_applied=floor,
+            complete=complete,
+            meals=meals,
+            calibration_k=k,
+            calibration_reason=reason,
+        )
+
+
+def energy_day(store: Store, account_id: int, day: date) -> EnergyDay:
+    """某天的摄入、消耗、缺口、建议摄入、是否完整、各餐合计。"""
+    return _Energy(store, account_id, day, day).day(day)
+
+
+def _avg(xs: list[float]) -> float | None:
+    return round(sum(xs) / len(xs), 2) if xs else None
+
+
+def kcal_trend(
+    store: Store, account_id: int, start: date, end: date, today: date
+) -> dict[str, Any]:
+    """kcal 趋势：points 和 summary（缺口决议 4、5、11：今天不计入汇总）。"""
+    data = _Energy(store, account_id, start, end)
+    points = []
+    intakes, deficits, burns, missing = [], [], [], 0
+    d = start
+    while d <= end:
+        burn = data.burn.get(d)
+        complete = data.complete(d) and d != today
+        intake = data.intake(d)
+        value = intake - burn if complete and burn is not None and intake is not None else None
+        points.append(
+            {"day": d.isoformat(), "value": value, "intake": intake, "burn": burn,
+             "complete": complete}
+        )  # fmt: skip
+        if burn is not None:
+            burns.append(float(burn))
+        if d != today:
+            if complete and intake is not None and burn is not None:
+                intakes.append(intake)
+                deficits.append(intake - burn)
+            else:
+                missing += 1
+        d += timedelta(days=1)
+    summary = {
+        "avg_intake": _avg(intakes),
+        "avg_burn": _avg(burns),
+        "avg_deficit": _avg(deficits),
+        "theoretical_kg": round(sum(deficits) / 7700, 3) if deficits else None,
+        "missing_days": missing,
+    }
+    return {"points": points, "summary": summary}
+
+
+def weight_trend(store: Store, account_id: int, start: date, end: date) -> dict[str, Any]:
+    pts = weight_series(store, account_id, start, end)
+    days = len(pts)
+    trends = [p.trend_kg for p in pts]
+    first = next((t for t in trends if t is not None), None)
+    last = trends[-1] if trends else None
+    change = None if first is None or last is None else round(last - first, 3)
+    return {
+        "points": [
+            {"day": p.day.isoformat(), "value": p.weight_kg, "trend": p.trend_kg} for p in pts
+        ],
+        "summary": {
+            "current_trend": None if last is None else round(last, 3),
+            "change_kg": change,
+            "weekly_rate_kg": None if change is None else round(change / days * 7, 3),
+        },
+    }

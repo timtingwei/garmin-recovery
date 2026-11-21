@@ -12,7 +12,6 @@ from garmin_recovery.report.daily import series
 from garmin_recovery.storage.db import Store
 
 METRICS = ("recovery", "hrv", "rhr", "sleep", "strain", "activity_days")
-NOT_YET = ("kcal", "weight")  # nutrition-weight PR 中提供
 DAYS = (7, 30, 90)
 BASELINE_DAYS = 30
 

@@ -1,5 +1,5 @@
 import { css } from "../charts.js";
-import { REASON, ZONE_CLASS, ZONE_TEXT, esc, hm, localTime, ring, soon, typeName } from "../util.js";
+import { REASON, ZONE_CLASS, ZONE_TEXT, esc, hm, localTime, ring, typeName } from "../util.js";
 
 export function render(state, t) {
   const rec = t.recovery, st = t.strain, z = rec.zone;
@@ -11,7 +11,11 @@ export function render(state, t) {
     item("strain", ring(st.score, 21, css("--strain"), st.score ?? "—"), "负荷"),
     item("sleep", ring(t.sleep_score, 100, css("--sleep"), t.sleep_score ?? "—"), "睡眠"),
   ];
-  if (showFood) rings.push(item("kcal", ring(null, 1, css("--good"), "—"), "热量"));
+  const en = t.energy;
+  if (showFood) {
+    const pct = en?.ratio == null ? null : Math.round(en.ratio * 100);
+    rings.push(item("kcal", ring(en?.ratio == null ? null : en.ratio, 1, css(en?.status === "over" ? "--bad" : "--good"), pct == null ? "—" : `${pct}<small>%</small>`), "热量"));
+  }
 
   const [hlo, hhi] = rec.hrv_range || [];
   const [rlo, rhi] = rec.rhr_range || [];
@@ -73,7 +77,14 @@ export function render(state, t) {
       <div class="legend"><span><i style="background:var(--st-deep)"></i>深睡 ${hm((stg.deep || 0) / 3600)}</span><span><i style="background:var(--st-rem)"></i>REM ${hm((stg.rem || 0) / 3600)}</span><span><i style="background:var(--st-light)"></i>浅睡 ${hm((stg.light || 0) / 3600)}</span><span><i style="background:var(--warn)"></i>清醒 ${Math.round((stg.awake || 0) / 60)}m</span></div>`}
       <p class="sub">今晚建议睡 <b>${hm(t.sleep_need_hours)}</b></p>
     </section>
-    ${showFood ? `<section class="card" id="d-kcal"><h2>今日热量</h2>
-      ${t.burn_kcal != null ? `<p class="sub">Garmin 估算消耗 <b>${t.burn_kcal.toLocaleString()}</b> kcal</p>` : ""}${soon("热量记录")}</section>` : ""}
+    ${showFood && en ? `<section class="card" id="d-kcal"><h2>今日热量</h2>
+      <div><span class="big">${Math.round(en.intake_kcal).toLocaleString()}</span> <span class="sub">/ ${en.suggested_kcal == null ? "—" : en.suggested_kcal.toLocaleString()} kcal 已吃</span></div>
+      ${en.suggested_kcal != null ? `<span class="pill ${en.status === "over" ? "bad" : "good"}">${en.status === "over" ? "超出 " + Math.round(-en.remaining_kcal) : "还可以吃 " + Math.round(en.remaining_kcal)} kcal</span>` : ""}
+      <div class="metrics">
+        <div class="metric"><span class="k">消耗</span><span class="v">${en.burn_kcal == null ? "—" : en.burn_kcal.toLocaleString()} <small>kcal</small></span><span class="act-meta">${t.day === state.baseDay ? "截至目前" : "Garmin 估算"}</span></div>
+        <div class="metric"><span class="k">热量缺口</span><span class="v">${en.deficit_kcal == null ? "—" : Math.round(en.deficit_kcal)} <small>kcal</small></span><span class="act-meta">${!en.complete ? "记录完整后计算" : t.day === state.baseDay ? "截至目前" : ""}</span></div>
+      </div>
+      ${en.floor_applied ? '<p class="reason">目标减重速度过快，已按安全下限给出建议</p>' : ""}
+      <button class="more" data-goto-food>记录饮食</button></section>` : ""}
   </div>`;
 }
