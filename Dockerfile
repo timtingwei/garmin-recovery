@@ -16,7 +16,9 @@ COPY src ./src
 RUN uv sync --frozen --no-dev
 
 RUN useradd --uid 1000 --create-home app && mkdir -p /data && chown app:app /data
-USER app
+# 入口脚本以 root 启动，只修正 /data 权限，然后用 setpriv 降权为 app 运行程序
+COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 
 VOLUME /data
 EXPOSE 8000
