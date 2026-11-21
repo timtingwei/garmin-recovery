@@ -64,6 +64,26 @@ services:
 - 每天同步后，用 SQLite 的在线备份 API 把数据库复制到 `/data/backups/garmin-YYYY-MM-DD.db`，保留最近 14 份
 - NAS 自身的快照或备份功能覆盖整个数据目录
 
+## 实现约定（2026-11-21，Lead 补充）
+- **一个进程**：新命令 `garmin-recovery run [--host 0.0.0.0] [--port 8000]`，在主线程运行 Web 服务，
+  在后台线程运行调度器。调度器捕获所有任务异常并记日志，不会退出；Web 服务退出时容器退出（由 Docker 重启）。
+  这样比两个进程加入口脚本更简单，满足"任一部分出问题容器能恢复"的要求
+- `garmin_recovery/scheduler.py`（纯逻辑可测试）：
+  - `next_run(now: datetime, times: Sequence[time], tz: str) -> datetime`：now 之后最近的一个本地时刻（严格晚于 now），返回带时区的 UTC 时间
+  - `run_forever(job, times, tz, *, now=..., sleep=..., max_runs=None) -> None`：循环"等到下一个时刻 → 执行 job"；
+    job 抛异常时记日志并继续；`max_runs` 供测试使用
+  - 同步时刻来自环境变量 `SYNC_TIMES`（默认 `09:00,21:00`），时区来自 `TZ`（默认 Asia/Shanghai）
+- 每次定时任务：`sync_all(store)` 依次同步所有账号（每个账号按自己的时区计算"今天"，认证失效时写 sync_log，与 CLI 的 sync 行为一致），
+  然后 `backup(db_path, backup_dir, today, keep=14)`
+- `garmin_recovery/backup.py`：`backup(db_path: Path, dest_dir: Path, today: date, keep: int = 14) -> Path`，
+  用 SQLite 在线备份 API 写 `garmin-YYYY-MM-DD.db`（同一天重复运行则覆盖），只保留按日期最新的 keep 份
+- token 目录：设置 `GARMIN_TOKEN_DIR` 时，账号默认 tokenstore 为 `$GARMIN_TOKEN_DIR/<账号名>`
+- `/api/health` 已在 web 中实现，Dockerfile 的 HEALTHCHECK 使用它
+- 镜像：`Dockerfile` 基于 `python:3.12-slim`，用 uv 按 uv.lock 安装（不装 dev 依赖），以非 root 用户 `app`（uid 1000）运行，
+  `VOLUME /data`，`EXPOSE 8000`，`CMD ["garmin-recovery", "run", "--host", "0.0.0.0", "--port", "8000"]`
+- GitHub Actions `.github/workflows/docker.yml`：pull_request 时运行测试并构建镜像（不推送）；push 到 main 时测试通过后构建并推送
+  `ghcr.io/timtingwei/garmin-recovery:latest` 和 `:sha-<7 位>`，平台 linux/amd64，使用 GITHUB_TOKEN（packages: write）
+
 ## 验收标准
 - [ ] `docker buildx build --platform linux/amd64` 成功
 - [ ] 容器以非 root 用户运行
