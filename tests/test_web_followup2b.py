@@ -1968,3 +1968,94 @@ def test_backfill_validation_order(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     r = c.post("/api/garmin/backfill", json={"days": 30})
     assert (r.status_code, detail(r)) == (409, "sync_running")
     ex.run_all()
+
+
+# ================================================================ Codex 审查 PR #26 的回归测试
+
+LONG_SECRET = "long-SECRET-pw-" + "q7" * 120  # 超过 200 个字符  # noqa: S105 (fictional)
+
+
+def _assert_422_without_input(r: Any, secret: str) -> None:
+    assert r.status_code == 422, r.text
+    assert secret not in r.text
+    det = r.json()["detail"]
+    assert isinstance(det, list) and det
+    for item in det:
+        assert set(item) <= {"loc", "type", "msg"}, item  # 不含 input / ctx
+
+
+def test_validation_error_does_not_echo_garmin_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = BEnv(tmp_path, monkeypatch)
+    c = env.alice()
+    r = c.post("/api/garmin/login", json={"username": GARMIN_USER, "password": LONG_SECRET})
+    _assert_422_without_input(r, LONG_SECRET)
+    assert env.garmin.calls == []
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/api/me/password", {"current_password": GARMIN_PW, "new_password": ["x"]}),
+        ("/api/me/password", {"current_password": GARMIN_PW}),
+        ("/api/me/password", {"current_password": 123, "new_password": GARMIN_PW}),
+        ("/api/family/members", {"username": "carol", "password": GARMIN_PW, "display_name": 1}),
+        ("/api/family/members", {"password": GARMIN_PW}),
+        ("/api/garmin/login", {"password": GARMIN_PW}),
+        ("/api/garmin/login", {"username": ["x"], "password": GARMIN_PW}),
+    ],
+    ids=[
+        "pw-wrong-type",
+        "pw-missing-field",
+        "pw-current-wrong-type",
+        "member-wrong-type",
+        "member-missing-fields",
+        "garmin-missing-username",
+        "garmin-wrong-type",
+    ],
+)
+def test_validation_error_does_not_echo_body(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str, body: dict[str, Any]
+) -> None:
+    env = BEnv(tmp_path, monkeypatch)
+    r = env.alice().post(path, json=body)
+    _assert_422_without_input(r, GARMIN_PW)
+    assert env.garmin.calls == []
+
+
+@pytest.mark.parametrize("path", ["/api/garmin/login", "/api/me/password", "/api/family/members"])
+def test_malformed_json_does_not_echo_body(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    env = BEnv(tmp_path, monkeypatch)
+    raw = '{"username": "carol", "password": "' + GARMIN_PW + '", "current_password": '
+    r = env.alice().post(path, content=raw, headers={"Content-Type": "application/json"})
+    _assert_422_without_input(r, GARMIN_PW)
+    assert env.garmin.calls == []
+
+
+def test_relogin_replaces_token_files_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """正式 tokenstore 目录本身不被删除重建：临时目录里的文件逐个替换进去。"""
+    env = BEnv(tmp_path, monkeypatch)
+    formal = Path(env.ts_a)
+    formal.mkdir(parents=True)
+    (formal / "keep.txt").write_text("keep me", encoding="utf-8")
+    inode = formal.stat().st_ino
+    c = env.alice()
+
+    bind(env, c)
+    assert (formal / "keep.txt").read_text(encoding="utf-8") == "keep me"
+    assert formal.stat().st_ino == inode
+    first = token_text(formal)
+    assert first is not None
+    assert env.pending_dirs() == []
+
+    env.clock.advance(minutes=11)  # 避开限流
+    bind(env, c)
+    assert (formal / "keep.txt").read_text(encoding="utf-8") == "keep me"
+    assert formal.stat().st_ino == inode
+    assert token_text(formal) not in (None, first)
+    assert env.pending_dirs() == []
