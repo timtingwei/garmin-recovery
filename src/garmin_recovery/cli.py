@@ -24,6 +24,8 @@ from garmin_recovery.sync import (
 app = typer.Typer(no_args_is_help=True, help="Garmin 健康数据同步")
 account_app = typer.Typer(no_args_is_help=True, help="管理 Garmin 账号")
 app.add_typer(account_app, name="account")
+user_app = typer.Typer(no_args_is_help=True, help="管理网页登录用户")
+app.add_typer(user_app, name="user")
 
 
 def _store() -> Store:
@@ -164,3 +166,80 @@ def status() -> None:
                 f"  最近同步: {last['finished_at']}，成功 {last['days_ok']} 天，"
                 f"失败 {last['days_failed']} 天，错误 {last['error'] or '无'}"
             )
+
+
+# ---------------------------------------------------------------- 网页用户
+
+
+def _ask_password() -> str:
+    pw = typer.prompt("网页登录密码", hide_input=True)
+    again = typer.prompt("再输入一次", hide_input=True)
+    if pw != again:
+        typer.echo("✗ 两次输入的密码不一致", err=True)
+        raise typer.Exit(1)
+    return str(pw)
+
+
+@user_app.command("add")
+def user_add(
+    username: str,
+    account: Annotated[str, typer.Option(help="关联的 Garmin 账号名")],
+    display_name: Annotated[str | None, typer.Option(help="显示名，默认为用户名")] = None,
+    admin: Annotated[bool, typer.Option("--admin", help="可以查看全家人的同步状态")] = False,
+) -> None:
+    """创建网页登录用户（交互输入密码两次）。"""
+    from garmin_recovery.web.users import UserStore
+
+    us = UserStore(_store())
+    if _store().get_account(account) is None:
+        typer.echo(f"✗ Garmin 账号 {account} 不存在", err=True)
+        raise typer.Exit(2)
+    if any(u["username"] == username for u in us.list_users()):
+        typer.echo(f"✗ 用户 {username} 已存在", err=True)
+        raise typer.Exit(1)
+    password = _ask_password()
+    try:
+        us.add_user(username, password, account, display_name=display_name, is_admin=admin)
+    except ValueError as e:
+        typer.echo(f"✗ {e}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"✓ 已创建用户 {username}（Garmin 账号 {account}{'，管理员' if admin else ''}）")
+
+
+@user_app.command("passwd")
+def user_passwd(username: str) -> None:
+    """修改网页登录密码。"""
+    from garmin_recovery.web.users import UserStore
+
+    us = UserStore(_store())
+    if not any(u["username"] == username for u in us.list_users()):
+        typer.echo(f"✗ 用户 {username} 不存在", err=True)
+        raise typer.Exit(1)
+    us.set_password(username, _ask_password())
+    typer.echo(f"✓ 已修改 {username} 的密码")
+
+
+@user_app.command("list")
+def user_list() -> None:
+    """列出网页用户（不显示密码）。"""
+    from garmin_recovery.web.users import UserStore
+
+    for u in UserStore(_store()).list_users():
+        flag = "（管理员）" if u["is_admin"] else ""
+        typer.echo(f"{u['username']}  →  {u['account']}  {u['display_name']}{flag}")
+
+
+@app.command()
+def serve(
+    host: Annotated[str, typer.Option()] = "127.0.0.1",
+    port: Annotated[int, typer.Option()] = 8000,
+) -> None:
+    """启动网页服务。"""
+    import os
+
+    import uvicorn
+
+    from garmin_recovery.web.app import create_app
+
+    secure = os.getenv("WEB_COOKIE_SECURE", "0") == "1"
+    uvicorn.run(create_app(_store(), cookie_secure=secure), host=host, port=port)

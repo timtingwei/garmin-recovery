@@ -143,7 +143,8 @@ def rows_from_raw(kind: str, key: str, payload: Any, tz: str) -> list[parse.Row]
 
 class Store:
     def __init__(self, path: str | Path) -> None:
-        self.db = sqlite3.connect(str(path))
+        # Web 服务在事件循环线程里串行访问；连接可能在别的线程创建（例如测试、CLI）
+        self.db = sqlite3.connect(str(path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
         self._last_fetch: datetime | None = None
