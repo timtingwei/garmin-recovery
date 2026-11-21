@@ -127,7 +127,8 @@ activities（当天运动列表，含各自负荷贡献）、burn_kcal（daily_s
 5. 只有静息心率基线不足 14 天时，不影响恢复分，z_rhr = 0；只有 HRV 基线不足时才返回 baseline_building
 6. 原因优先级：恢复分 no_hrv > baseline_building；负荷 no_hr_samples > no_resting_hr > no_max_hr
 7. 呼吸频率基线同样需要 ≥ 14 天，不足或历史为空时不给提醒
-8. 年龄 = 当天年份 − 出生年份；Tanaka 结果四舍五入为整数
+8. 年龄 = 当天年份 − 出生年份；Tanaka 结果四舍五入为整数（half-up：x.5 进位，用 floor(x + 0.5)）。
+   恢复分 round(100·Φ) 和负荷 round(…, 1) 使用 Python 的 round（.5 时取偶数）；它们由浮点运算得出，几乎不会恰好落在 .5，影响可以忽略
 9. "过去 365 天"= [当天 − 364, 当天]，包含当天
 10. sleep_need_hours：strain_today 为 None 时没有加成；last_nights_hours 中的 None 忽略（不当成欠睡）；按传入的晚数计算
 11. 睡眠的"晚"用 daily_sleep.day（醒来那天）表示：
