@@ -5,7 +5,7 @@
 
 接口约定（规格「PR A 实现约定」）：
 - garmin_recovery.jobs.SyncManager(db_path, source_factory, *, times, tz, cooldown_s=600,
-  now=<callable>, executor=<callable>)
+  now=<callable>, executor=<callable>, sleep=<callable>)
   - status(account_id) -> dict：schedule、timezone、last、next_at、running、cooldown_until
   - start_manual(account_id) -> "started" | "running" | "cooldown"
   - run_scheduled() -> dict[str, SyncResult]（键为账号名）
@@ -15,12 +15,13 @@
 
 测试手段：executor=lambda fn: fn() 同步执行，或 Deferred 延后执行（观察"同步进行中"）；
 source_factory 返回 FakeSource；数据库是 tmp_path 下的文件；时钟用 webworld.Clock。
-SyncManager 没有 sleep 注入口，所以把 sync.MIN_INTERVAL_S 设为 0，避免真的等待。
+sleep 注入 FakeSleep（规格缺口决议 1），不真的等待。
+决议 2/4/6/7：next_at 按同步计划时区；running 优先于 cooldown；factory 非认证异常 →
+sync_log error="source_error"、释放锁、不外抛；定时跳过时 warning 日志含 "busy"。
 """
 
 from __future__ import annotations
 
-import contextlib
 import importlib
 import json
 import logging
@@ -36,7 +37,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
-from fakes import FakeSource
+from fakes import FakeSleep, FakeSource
 from fastapi.testclient import TestClient
 from test_sync import snapshot, write_raw_dir
 from webworld import PW_ALICE, PW_BOB, Clock, users_module, web_app_module
@@ -56,12 +57,6 @@ SECRET_TOKEN = "oauth2-TOKEN-eyJhbGciOi-77cd"  # noqa: S105 (fictional)
 STATIC = Path(__file__).parents[1] / "src" / "garmin_recovery" / "web" / "static"
 STATUS_KEYS = {"schedule", "timezone", "last", "next_at", "running", "cooldown_until"}
 LAST_KEYS = {"finished_at", "days_ok", "days_failed", "error"}
-
-
-@pytest.fixture(autouse=True)
-def _no_real_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
-    """同步每次调用前 sleep(MIN_INTERVAL_S)；设为 0 让测试不真的等待。"""
-    monkeypatch.setattr(sync_mod, "MIN_INTERVAL_S", 0.0)
 
 
 def jobs() -> ModuleType:
@@ -126,13 +121,16 @@ class Env:
         executor: Callable[[Callable[[], None]], None] = run_now,
         clock: Clock | None = None,
         factory: Factory | None = None,
+        me_tz: str = SH,
+        family_tz: str = LDN,
     ) -> None:
         self.db_path = tmp_path / "garmin.db"
         self.store = Store(self.db_path)
-        self.me = int(self.store.add_account("me", "cn", SH))
-        self.family = int(self.store.add_account("family", "global", LDN))
+        self.me = int(self.store.add_account("me", "cn", me_tz))
+        self.family = int(self.store.add_account("family", "global", family_tz))
         self.clock = clock or Clock(NOON_SH)
         self.factory = factory or Factory()
+        self.sleep = FakeSleep()
         self.mgr = jobs().SyncManager(
             self.db_path,
             self.factory,
@@ -141,6 +139,7 @@ class Env:
             cooldown_s=COOLDOWN,
             now=self.clock,
             executor=executor,
+            sleep=self.sleep,
         )
 
     def logs(self, account_id: int) -> list[dict[str, Any]]:
@@ -204,6 +203,15 @@ def test_start_manual_first_time_started_and_writes_sync_log(tmp_path: Path) -> 
     assert env.logs(env.family) == []
 
 
+def test_injected_sleep_is_used(tmp_path: Path) -> None:
+    """决议 1：SyncManager 把 sleep 传给同步（每次请求前的最小间隔走注入的 sleep）。"""
+    env = Env(tmp_path)
+    env.mgr.start_manual(env.me)
+    env.mgr.run_scheduled()
+    assert env.sleep.calls
+    assert all(s == 1.0 for s in env.sleep.calls)
+
+
 def test_start_manual_cooldown_600s_then_started_again(tmp_path: Path) -> None:
     env = Env(tmp_path)
     assert env.mgr.start_manual(env.me) == "started"
@@ -247,6 +255,17 @@ def test_running_true_while_manual_job_pending_and_lock_released_after(tmp_path:
     assert len(env.logs(env.me)) == 1
 
 
+def test_running_takes_priority_over_cooldown(tmp_path: Path) -> None:
+    """决议 4：同时"同步中"和"冷却中"时返回 running。"""
+    ex = Deferred()
+    env = Env(tmp_path, executor=ex)
+    assert env.mgr.start_manual(env.me) == "started"
+    env.clock.advance(seconds=1)
+    assert env.mgr.start_manual(env.me) == "running"
+    ex.run_all()
+    assert env.mgr.start_manual(env.me) == "cooldown"
+
+
 def test_scheduled_not_blocked_by_manual_cooldown(tmp_path: Path) -> None:
     env = Env(tmp_path)
     assert env.mgr.start_manual(env.me) == "started"
@@ -277,7 +296,7 @@ def test_run_scheduled_skips_locked_account(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """互斥：持锁期间定时任务跳过该账号（不同步、不写 sync_log），并写日志；其他账号照常。"""
-    caplog.set_level(logging.INFO)
+    caplog.set_level(logging.DEBUG)
     env = Env(tmp_path)
     assert env.mgr.try_lock(env.me)
     results = env.mgr.run_scheduled()
@@ -287,7 +306,13 @@ def test_run_scheduled_skips_locked_account(
     r = results.get("me")
     assert r is None or (r.days_ok == 0 and r.days_failed == 0)
     assert env.factory.synced("family")
-    assert any(rec.name.startswith("garmin_recovery") for rec in caplog.records)
+    busy = [
+        rec
+        for rec in caplog.records
+        if rec.levelno == logging.WARNING and "busy" in rec.getMessage()
+    ]
+    assert busy, "expected warning 'sync skipped: account <name> busy'"  # 决议 7
+    assert any("me" in rec.getMessage() for rec in busy)
     assert env.mgr.try_lock(env.me) is False  # 定时任务没有释放别人持有的锁
     env.mgr.unlock(env.me)
 
@@ -329,6 +354,18 @@ def test_status_fields_before_any_sync(tmp_path: Path) -> None:
 def test_status_next_at(tmp_path: Path, now: datetime, expected: datetime) -> None:
     env = Env(tmp_path, clock=Clock(now))
     assert parse_utc(env.mgr.status(env.me)["next_at"]) == expected
+
+
+def test_status_next_at_uses_schedule_tz_not_account_tz(tmp_path: Path) -> None:
+    """决议 2：next_at 按同步计划时区（manager 的 tz），与账号时区无关。
+    UTC 11-20 17:00 = 上海 11-21 01:00 = 洛杉矶 11-20 09:00
+    → 上海 11-21 09:00 = UTC 11-21 01:00。"""
+    clock = Clock(datetime(2026, 11, 20, 17, 0, tzinfo=UTC))
+    env = Env(tmp_path, clock=clock, me_tz="America/Los_Angeles", family_tz="UTC")
+    for acc in (env.me, env.family):
+        st = env.mgr.status(acc)
+        assert st["timezone"] == SH
+        assert parse_utc(st["next_at"]) == datetime(2026, 11, 21, 1, 0, tzinfo=UTC)
 
 
 def test_status_last_from_own_sync_log(tmp_path: Path) -> None:
@@ -470,6 +507,17 @@ def test_api_post_sync_409_when_running(tmp_path: Path) -> None:
     assert c.post("/api/sync").status_code == 202
 
 
+def test_api_post_sync_409_beats_429_while_running(tmp_path: Path) -> None:
+    """决议 4：手动同步进行中（同时也在冷却期）再次 POST → 409。"""
+    ex = Deferred()
+    env = WebEnv(tmp_path, executor=ex)
+    c = env.alice()
+    assert c.post("/api/sync").status_code == 202
+    assert c.post("/api/sync").status_code == 409
+    ex.run_all()
+    assert c.post("/api/sync").status_code == 429
+
+
 def test_api_post_sync_running_visible_while_pending(tmp_path: Path) -> None:
     ex = Deferred()
     env = WebEnv(tmp_path, executor=ex)
@@ -552,17 +600,24 @@ def test_sync_manager_logs_no_secrets(
 def test_sync_manager_factory_error_no_secrets_and_lock_released(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, exc_type: type[Exception]
 ) -> None:
-    """source_factory 本身抛出带凭据的异常：日志、状态里都没有凭据，锁被释放。"""
+    """source_factory 本身抛出带凭据的异常：不向外抛（决议 6），写 sync_log，锁被释放，
+    日志、状态里都没有凭据。非认证异常的 error 为 source_error。"""
     caplog.set_level(logging.DEBUG)
     env = Env(tmp_path)
     env.factory.raise_for["me"] = exc_type(f"password={SECRET_PW} token={SECRET_TOKEN}")
-    # 规格没规定 factory 的非认证异常是否向外抛；这里只检查凭据和锁
-    with contextlib.suppress(Exception):
-        env.mgr.start_manual(env.me)
-    with contextlib.suppress(Exception):
-        env.mgr.run_scheduled()
+    expected = "auth_expired" if exc_type is AuthExpired else "source_error"
+    assert env.mgr.start_manual(env.me) == "started"
+    assert [r["error"] for r in env.logs(env.me)] == [expected]
     st = env.mgr.status(env.me)
     assert st["running"] is False
+    assert st["last"]["error"] == expected
+    results = env.mgr.run_scheduled()
+    assert results["me"].error == expected
+    assert results["family"].error is None
+    assert [r["error"] for r in env.logs(env.me)] == [expected, expected]
+    assert env.mgr.try_lock(env.me) is True  # 锁已释放
+    env.mgr.unlock(env.me)
+    st = env.mgr.status(env.me)
     for secret in (SECRET_PW, SECRET_TOKEN):
         assert secret not in caplog.text
         assert secret not in json.dumps(st, default=str)
