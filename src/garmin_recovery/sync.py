@@ -230,3 +230,24 @@ def local_today(timezone: str, now: datetime | None = None) -> date:
     elif now.tzinfo is None:
         raise ValueError("now must be timezone-aware")
     return now.astimezone(ZoneInfo(timezone)).date()
+
+
+def sync_all(
+    store: Store,
+    source_factory: Callable[[Any], DataSource],
+    *,
+    now: datetime | None = None,
+    sleep: Sleep = time.sleep,
+) -> dict[str, SyncResult]:
+    """依次同步所有账号。每个账号按自己的时区计算"今天"；
+    数据源初始化时认证失败则写 sync_log 并继续下一个账号。"""
+    results: dict[str, SyncResult] = {}
+    for acc in store.list_accounts():
+        try:
+            source = source_factory(acc)
+        except AuthExpired:
+            results[acc.name] = log_auth_failure(store, acc.id)
+            continue
+        today = local_today(acc.timezone, now)
+        results[acc.name] = sync_account(store, acc.id, source, today, sleep=sleep)
+    return results
