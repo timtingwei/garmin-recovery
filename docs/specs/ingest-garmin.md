@@ -212,6 +212,14 @@ def import_raw_dir(store, account_id, path: Path) -> int       # 返回导入的
    metrics 阶段按 activity 表关联过滤）；`local_today` 收到不带时区的 now 时抛 ValueError；
    fetched_at 在同一个 Store 连接内严格递增，不会出现相同值
 
+### 审查修复第 2 轮（2026-11-21，Codex 复审 PR #3 提出，Lead 决定）
+1. **按日期范围拉取的数据是该范围的权威版本**：写入 kind=`activities` 或 `weigh_ins`、key=`<s>_<e>` 的原始数据时，
+   先删除本账号在 [s, e] 内的已有记录，再写入这次解析出的记录。日期按账号时区判断：
+   activity 用 `day` 字段，weigh_in 用 `ts_utc` 换算到账号时区后的日期
+2. **rebuild 使用同一套规则**：清空结构化表后，按 fetched_at 升序逐条重放原始数据，每条都套用第 1 条规则。
+   这样任意顺序的同步、补拉之后，在线结果与 rebuild 结果一致
+3. activity_hr_zone 不受影响（沿用第 1 轮第 5 条的决定）
+
 ## 验收标准
 - [ ] 解析：给定 fixture JSON，正确解析出上表所有字段；字段缺失时存 NULL，不报错
 - [ ] 解析：HRV 的 status 有值但 lastNightAvg 为空时（实测出现过），当天 HRV 均值记为 NULL，status 照常保存
