@@ -130,6 +130,12 @@ def weight_series(store, account_id, start, end) -> list[WeightPoint]   # 每天
 12. `/api/today` 和 `/api/food` 的 `energy.complete` 表示这一天的记录状态（有记录且没标记"没记全"），今天也照此计算；
     今天的消耗和缺口只到当前时间，界面上标注"截至目前"。只有 kcal 趋势的汇总和校准把今天排除在外（决议 5）
 
+## 审查修复第 1 轮（2026-11-21，Codex 审查 PR #14，Lead 决定）
+1. **修改已有记录**：饮食页每条记录可以点开编辑，修改餐别、份数、卡路里（调用 PATCH /api/food/log/{id}）；
+   从常用食物添加时使用表单里当前选择的份数（不再固定 1 份）
+2. **校准除以 0**：校准区间内 Garmin 平均消耗 ≤ 0 时不启用校准，返回 `(1.0, "calibration_no_burn")`，页面正常显示；
+   建议摄入在 14 天平均消耗 ≤ 0 时视为没有消耗数据（suggested_kcal 为 null）
+
 ## 验收标准
 - [ ] 记录一餐后，/api/food 和 /api/today 的汇总立即更新；修改、删除同样生效
 - [ ] 从常用食物添加时带出卡路里，份数可改；use_count 增加；常用食物按 use_count 排序
