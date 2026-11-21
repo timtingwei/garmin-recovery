@@ -178,7 +178,7 @@ async function syncNow() {
   Object.assign(state, { todayCache: {}, baseDay: null }); state.trend.data = {};
   state.sport = { items: [], more: false, selected: null, loaded: false };
   state.food.cache = {};
-  if (state.page === "me") { render(); scheduleSyncRefresh(); }
+  if (gen === state.gen) await go(state.page);  // 重新加载当前所在的页面（不管是否还在"我的"）（Codex PR 24）
 }
 
 // 读取"记录一餐"表单里选择的份数；自定义时弹窗输入。非法时提示并返回 null
@@ -222,7 +222,10 @@ document.addEventListener("click", async (e) => {
     if (t.hasAttribute("data-more")) { await loadActivities(false); return render(); }
     if (t.dataset.toggle) return saveSetting({ [t.dataset.toggle]: !state.me.settings[t.dataset.toggle] });
     if (t.hasAttribute("data-logout")) { await api.logout(); resetAccountState(); state.me = null; return loginView(); }
-    if (t.dataset.dayBack) { state.todayDay = shiftDay(state.baseDay, +t.dataset.dayBack); return go("today"); }
+    if (t.dataset.dayBack) {
+      if (!state.baseDay) return go("today");  // 日期基准被清空（例如刚同步完）：先重新加载
+      state.todayDay = shiftDay(state.baseDay, +t.dataset.dayBack); return go("today");
+    }
     if (t.hasAttribute("data-retry")) return go(state.page);
     if (t.dataset.meal) { state.food.meal = t.dataset.meal; return render(); }
     if (t.dataset.addItem) {
