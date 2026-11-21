@@ -2,6 +2,10 @@
 
 > 适用于：QNAP TS-464C + Container Station。全程在网页界面操作，**不需要 SSH**。
 > 前提：deploy-nas 功能已经合并到 main，GitHub 上已经自动构建出镜像（仓库的 Actions 页面显示绿色 ✓）。
+>
+> 镜像同时推送到两个地方（ADR-007）：
+> - **阿里云（国内，推荐）**：`crpi-3sy2r1sh2xx12tuw.cn-hangzhou.personal.cr.aliyuncs.com/timtingwei/garmin-recovery`
+> - GitHub（海外，备选；国内拉取很慢）：`ghcr.io/timtingwei/garmin-recovery`
 
 部署完成后，家里的手机和电脑用浏览器打开 **http://192.168.88.252:8787** 就能使用。
 只能在家里的 Wi-Fi 下访问（见 ADR-005）。
@@ -10,18 +14,19 @@
 
 ## 第一次部署
 
-### 第 1 步：在 GitHub 上创建一个只读令牌（约 2 分钟）
-NAS 要从你的 GitHub 私有镜像仓库拉取镜像，需要一个只能读取镜像的令牌。
+### 第 1 步：确认阿里云镜像仓库的拉取密码
+在阿里云"容器镜像服务 → 个人实例 → 访问凭证"里设置过**固定密码**（GitHub 推送和 NAS 拉取都用它）。
+用户名是该页面登录命令里 `--username=` 后面的那一串。
 
-1. 打开 https://github.com/settings/tokens ，选 **Tokens (classic) → Generate new token (classic)**
-2. Note 填 `qnap-pull`，Expiration 选 **No expiration**（或一年，到期后重新生成）
-3. 权限**只勾 `read:packages`**，其他都不勾
-4. 点 Generate，复制生成的令牌（`ghp_` 开头）。**这个页面关掉后就看不到了**，先暂存在安全的地方
+### 第 2 步：在 Container Station 登记阿里云镜像仓库
+1. 打开 Container Station → **镜像**（或"注册表/Registry"）→ 添加 Registry 服务器
+2. 名称：`aliyun`；网址：**`https://crpi-3sy2r1sh2xx12tuw.cn-hangzhou.personal.cr.aliyuncs.com`**（必须带 `https://`，用"公网"地址，不要用 `-vpc` 的专有网络地址）；
+   用户名、密码：第 1 步的阿里云用户名和固定密码
+3. **不要勾选"设为默认"**；"信任 SSL 签署凭证"不需要勾选
+4. 点"测试"，连接成功后点"新增"
 
-### 第 2 步：在 Container Station 登记 GitHub 镜像仓库
-1. 打开 Container Station → **镜像**（或"注册表/Registry"）→ 添加注册表
-2. 地址：`ghcr.io`；用户名：`timtingwei`；密码：第 1 步的令牌
-3. 保存后可以测试连接
+> 备选：从 GitHub 拉取（国内很慢）时，网址填 `https://ghcr.io`，用户名 `timtingwei`，
+> 密码是 GitHub 生成的只读令牌（https://github.com/settings/tokens → Tokens (classic)，只勾 `read:packages`）。
 
 ### 第 3 步：创建数据目录
 用 File Station 在 `Container` 共享文件夹下新建文件夹 **`garmin-recovery`**，
@@ -33,7 +38,7 @@ Container Station → **应用程序 → 创建**，名称填 `garmin-recovery`�
 ```yaml
 services:
   garmin-recovery:
-    image: ghcr.io/timtingwei/garmin-recovery:latest
+    image: crpi-3sy2r1sh2xx12tuw.cn-hangzhou.personal.cr.aliyuncs.com/timtingwei/garmin-recovery:latest
     ports: ["8787:8000"]
     volumes: ["/share/Container/garmin-recovery:/data"]
     environment:
@@ -93,7 +98,7 @@ garmin-recovery user add 她的用户名 --account wife
 数据在 `/share/Container/garmin-recovery`，重建容器不会丢失。
 
 ### 回滚到旧版本
-把应用配置里的 `:latest` 改成 GitHub 仓库 Packages 页面上列出的某个 `sha-xxxxxxx` 标签，重新创建。
+把应用配置里的 `:latest` 改成某个 `sha-xxxxxxx` 标签（阿里云"镜像仓库 → garmin-recovery → 镜像版本"里能看到），重新创建。
 
 ### Garmin 登录失效
 "我的"页会显示"认证失效"。在容器终端里重新运行 `garmin-recovery login <账号>` 即可。

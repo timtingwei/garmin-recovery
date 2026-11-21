@@ -109,6 +109,10 @@ services:
    就用 `setpriv` 切换为该用户后重新执行同一条命令（`os.execvp`）。没有设置该变量（开发环境）或已经是非 root 时，行为不变。
    `run` 命令由入口脚本降权启动，不受影响
 
+## 镜像来源变更（2026-11-21，ADR-007）
+国内从 ghcr.io 拉取极慢，NAS 改为从阿里云容器镜像服务拉取：`crpi-3sy2r1sh2xx12tuw.cn-hangzhou.personal.cr.aliyuncs.com/timtingwei/garmin-recovery:latest`。
+docs/deploy.md 的 compose 示例使用阿里云镜像；ghcr.io 作为备选写在文档里。CI 在设置了阿里云变量时同时推送两处
+
 ## 验收标准
 - [ ] `docker buildx build --platform linux/amd64` 成功
 - [ ] 应用进程以非 root 用户 app（uid 1000）运行（由入口脚本降权保证；入口脚本只在启动时短暂以 root 修正 /data 权限）
