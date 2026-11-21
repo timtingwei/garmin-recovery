@@ -245,6 +245,27 @@ SyncManager.backfill_status(account_id: int) -> dict   # {running, done_days, to
 - /api/family/status 与 /api/family/members 只显示网页用户的显示名称、用户名、Garmin 昵称
 - 终端 `garmin-recovery status` 在内部名后显示 Garmin 昵称（有的话）
 
+### PR B 规格缺口决议（2026-11-22，Tester 提出，Lead 决定）
+1. 确认：`add_account` 新建的账号未绑定（`bound_at` 为空），POST /api/sync 返回 409 `not_bound`；PR A 测试里的 `mark_bound()` 补丁接受。
+   定时同步 `run_scheduled` **跳过未绑定账号**（不写 sync_log，只记 debug 日志）
+2. 同一个 Garmin 用户不能绑定到两个账号：`garmin_user_id` 已属于**其他** garmin_account → 409 `garmin_user_in_use`，临时 token 丢弃（在第 2 步之前判断）
+3. 确认：POST /api/garmin/test 失效时 200 + `{ok: false, reason: "auth_expired"}`，并写一条 sync_log（error = `auth_expired`）
+4. POST /api/family/members 成功返回 201 + `{username, display_name, is_admin: false, bound: false, region}`
+5. 确认：GET /api/garmin 的 `auth_expired` 与 /api/me 相同（最近一条 sync_log 的 error）
+6. 未绑定或没有设备信息时 `devices` 为 `[]`；`display_name` 没有昵称时为 null（绝不用内部名代替）
+7. /api/family/status 每项新增字段 `garmin_display_name`（可为 null）和 `bound`
+8. 校验顺序：
+   - 家庭成员：非管理员 403 → 用户名 422 → 密码 422 → 显示名称 422 → 用户名重复 409
+   - 改密码：已锁定 429 → 当前密码错 401 → 新密码太短 422
+   - Garmin 登录：`region_locked`（422，不计入限流）→ 限流 429 → 调用 Garmin
+   - 补拉：`invalid_days` 422 → `not_bound` 409 → `sync_running` 409
+9. 确认：别人使用我的 login_id 不会让它作废；login_id 用 `secrets.token_urlsafe(24)`
+10. 202 返回时 `running=true`、`total_days=days`、`done_days=0`、`started_at` 已有值；progress 可以多调一次 (0, n)
+11. 用户名用 `re.fullmatch`
+12. 显示名称保存去掉首尾空格后的值
+13. 真实客户端的异常映射不做单元测试（由 Lead 冒烟验证）
+14. `bound_at` 用系统 UTC 时间（create_app 的 `now` 时钟也可以，测试不断言）
+
 ### PR B 验收标准
 - [ ] 绑定成功：保存 token 和 garmin_user_id；GET /api/garmin 显示已绑定、昵称、设备
 - [ ] 验证码流程：mfa_required → 正确验证码成功；错误验证码 mfa_failed；login_id 5 分钟后失效；别的网页用户拿 login_id 无效
