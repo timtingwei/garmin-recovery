@@ -94,9 +94,17 @@ services:
 6. next_run：times 为空或 now 不带时区时抛 ValueError
 7. 镜像私有、amd64、重建容器后数据还在，这些由 GitHub Actions 构建和用户在 NAS 上部署时验证
 
+## 审查修复第 1 轮（2026-11-21，Codex 审查 PR #16，Lead 决定）
+1. **[P1] 数据卷权限**：NAS 上用 File Station 建的目录属于 NAS 用户，容器内 uid 1000 无法写入，容器启动失败。
+   改为：镜像的入口脚本 `docker-entrypoint.sh` 以 root 启动，只做两件事——创建 `/data/tokens`、`/data/backups`，
+   把 `/data` 的所有者改为 app（uid 1000）——然后用 `setpriv` 降权为 app 再 `exec` 真正的命令。
+   程序本身仍以非 root 运行；用户在 NAS 上不需要额外设置权限。
+   Dockerfile 因此不再以 `USER app` 结尾（入口脚本需要 root 来修正权限）；以 app 身份运行由入口脚本保证。
+   如果容器本身就以非 root 启动（例如用户在 compose 里指定了 user），入口脚本直接执行命令，不做任何修改
+
 ## 验收标准
 - [ ] `docker buildx build --platform linux/amd64` 成功
-- [ ] 容器以非 root 用户运行
+- [ ] 应用进程以非 root 用户 app（uid 1000）运行（由入口脚本降权保证；入口脚本只在启动时短暂以 root 修正 /data 权限）
 - [ ] 容器启动后 /api/health 返回 200；Web 页面可以打开
 - [ ] 删除并重建容器后，数据库、token、用户都还在
 - [ ] 调度器在设定时间触发 sync（测试时注入假时钟，不真的等待）；一次同步失败不影响下一次
