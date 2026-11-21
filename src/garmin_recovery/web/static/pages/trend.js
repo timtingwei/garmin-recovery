@@ -1,0 +1,62 @@
+import { bars, css, line, niceRange, ticksFor } from "../charts.js";
+import { WK, hm, soon } from "../util.js";
+
+export const CHARTS = [["recovery", "恢复"], ["hrv", "HRV"], ["rhr", "静息心率"], ["sleep", "睡眠"], ["strain", "负荷"], ["kcal", "热量缺口"], ["weight", "体重"], ["activity_days", "运动频次"]];
+const zoneColor = (v) => css(v >= 67 ? "--good" : v >= 34 ? "--warn" : "--bad");
+const f1 = (v) => v == null ? "—" : (Math.round(v * 10) / 10).toString();
+
+function calendar(points, days) {
+  const first = new Date(points[0].day + "T00:00:00");
+  let cells = "";
+  for (let i = 0; i < first.getDay(); i++) cells += '<div class="cell out"></div>';
+  points.forEach((p) => {
+    const d = +p.day.slice(8);
+    if (p.value) {
+      const m = Math.round(p.value / 60), op = 0.45 + Math.min(1, m / 90) * 0.55;
+      cells += `<div class="cell on" style="background:color-mix(in srgb, var(--accent) ${Math.round(op * 100)}%, var(--surface-2))" title="${p.day} ${m} 分钟 ${p.kcal} kcal"><span class="d">${d}</span><span class="t">${m}′</span><span class="c">${p.kcal}</span></div>`;
+    } else cells += `<div class="cell"><span class="d">${d}</span></div>`;
+  });
+  const dense = days > 30;
+  return `<div class="cal-head">${WK.map((w) => `<span>${w}</span>`).join("")}</div><div class="cal ${dense ? "dense" : ""}">${cells}</div>
+    <div class="legend" style="margin-top:8px"><span>格子颜色越深 = 运动时间越长</span>${dense ? "<span>90 天视图只显示颜色，切到 7/30 天可看时长和卡路里</span>" : "<span>上：时长（分钟）　下：消耗（kcal）</span>"}</div>`;
+}
+
+export function render(state, data) {
+  const { chart, range } = state.trend;
+  let title = "", body = "", stats = [];
+  if (chart === "kcal" || chart === "weight") {
+    title = chart === "kcal" ? "热量缺口" : "体重";
+    body = soon(title + "图表");
+  } else if (!data) {
+    body = '<div class="loading">加载中…</div>';
+  } else {
+    const p = data.points, s = data.summary;
+    switch (chart) {
+      case "recovery": title = "每日恢复分"; body = bars(p, 0, 100, [0, 33, 67, 100], zoneColor);
+        stats = [["平均恢复", s.avg == null ? "—" : Math.round(s.avg) + "%"], ["绿色天数", s.green_days + " 天"], ["红色天数", s.red_days + " 天"]]; break;
+      case "hrv": { title = "夜间 HRV（ms）与个人基线"; const [lo, hi] = niceRange(p.map((x) => x.value).concat(s.baseline_range || []));
+        body = line(p, lo, hi, ticksFor(lo, hi), s.baseline_range);
+        stats = [["平均", f1(s.avg) + " ms"], ["基线范围", s.baseline_range ? `${Math.round(s.baseline_range[0])}–${Math.round(s.baseline_range[1])} ms` : "建立中"], ["低于基线", `${s.below_baseline_days} / ${s.judged_days} 天`]]; break; }
+      case "rhr": { title = "静息心率（bpm）"; const [lo, hi] = niceRange(p.map((x) => x.value));
+        body = line(p, lo, hi, ticksFor(lo, hi));
+        stats = [["平均", f1(s.avg) + " bpm"], ["最低", (s.min ?? "—") + " bpm"], ["最高", (s.max ?? "—") + " bpm"]]; break; }
+      case "sleep": { const base = state.me.settings.base_sleep_hours; title = "睡眠时长（小时）";
+        body = bars(p, 0, 10, [0, 4, 6, 8, 10], (v) => css(v >= 7 ? "--accent" : "--warn"), (v) => v + "h");
+        stats = [["平均", hm(s.avg)], ["不足 7 小时", s.short_days + " 天"], [`累计睡眠债（按 ${base}h）`, hm(s.sleep_debt_hours)]]; break; }
+      case "strain": title = "每日负荷（0–21）"; body = bars(p, 0, 21, [0, 7, 14, 21], css("--strain"));
+        stats = [["平均负荷", f1(s.avg)], ["高负荷（≥14）", s.high_days + " 天"], ["最高", f1(s.max)]]; break;
+      case "activity_days": title = "运动日历：每格显示时长和消耗"; body = calendar(p, range);
+        stats = [["运动天数", `${s.active_days} / ${range} 天`], ["总时长", hm(s.total_duration_s / 3600)], ["总消耗", s.total_kcal.toLocaleString() + " kcal"], ["每周平均", f1(s.avg_active_days_per_week) + " 天"]]; break;
+    }
+  }
+  const charts = CHARTS.filter(([k]) => state.me.settings.show_food || (k !== "kcal" && k !== "weight"))
+    .filter(([k]) => state.me.settings.show_recovery || !["recovery", "hrv", "strain"].includes(k));
+  return `
+  <div class="page-head"><h1>趋势</h1></div>
+  <div class="toolbar"><div class="seg" role="group" aria-label="时间范围">${[7, 30, 90].map((r) => `<button data-range="${r}" aria-pressed="${range === r}">${r} 天</button>`).join("")}</div></div>
+  <div class="chips" role="group" aria-label="图表">${charts.map(([k, t]) => `<button class="chip" data-chart="${k}" aria-pressed="${chart === k}">${t}</button>`).join("")}</div>
+  <div class="grid trend" style="margin-top:12px">
+    <section class="card chart"><h2>${title}</h2>${body}</section>
+    ${stats.length ? `<section class="card"><h2>${range} 天汇总</h2><div class="stats">${stats.map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("")}</div></section>` : ""}
+  </div>`;
+}

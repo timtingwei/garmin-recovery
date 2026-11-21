@@ -1,0 +1,9 @@
+{
+  "name": "恢复看板",
+  "short_name": "恢复看板",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b0e11",
+  "theme_color": "#1f6f8b",
+  "icons": [{ "src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

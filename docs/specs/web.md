@@ -15,6 +15,14 @@
 - 饮食记录和体重录入的接口与交互放在 nutrition-weight 规格（本规格只放饮食页的外壳和导航）
 - 不做 HTTPS：部署在家庭局域网，用 http://192.168.88.252:<端口> 访问（ADR-005）
 
+## 与 nutrition-weight 的范围划分（2026-11-21，Lead 决定）
+web 先于 nutrition-weight 开发。为了让每个 PR 都能独立测试：
+- **本 PR 不包含**：趋势的 `kcal`、`weight` 两种 metric，今日页的热量环和热量卡片，饮食页的内容
+- 本 PR 中：`/api/trends?metric=kcal|weight` 返回 422（`metric_not_available`）；`/api/today` 的 `energy` 字段为 null；
+  前端在这三处显示"饮食功能即将上线"
+- nutrition-weight PR 负责补上这三处，并把对应的验收标准一起完成
+- 本规格中 kcal、weight 相关的验收标准移到 nutrition-weight 验收
+
 ## 用户与登录
 - **网页用户**和 **Garmin 账号**分开：`web_user` 表关联一个 `garmin_account`（ADR-003）
 - 管理员命令：
@@ -86,6 +94,20 @@
 garmin-recovery serve [--host 127.0.0.1] [--port 8000]
 ```
 默认只监听本机；对外访问通过部署规格处理。
+
+## 规格缺口决议（2026-11-21，Tester 提出，Lead 决定）
+1. 运动距离：activity 表目前没有距离字段。详情接口保留 `distance_m` 键，本 PR 为 null；
+   在 ingest 中补存距离另开 Issue 处理（原始 JSON 里有 `distance`，补上后 rebuild 即可）
+2. 分页：`before` 是上一页最后一项的 start_utc，返回严格早于它的运动；`limit` 范围 1–100，默认 30
+3. base_sleep_hours 合法范围 (0, 24]；display_name 去掉首尾空格后不能为空，最长 40 个字符
+4. 锁定期间的登录尝试不延长锁定时间（从第 5 次失败起算 15 分钟）
+5. 不存在的用户名同样计数和锁定，保证响应不暴露"用户是否存在"
+6. 会话表存 SHA-256(cookie 值的 UTF-8 字节) 的十六进制字符串
+7. /api/me、/api/today、/api/trends、/api/activities、/api/family/status 的 JSON 结构以 Tester 的测试为准
+   （/api/today 为 DailySummary 的 dataclasses.asdict 结果 + `energy`；trends 的 summary 键名为 snake_case 英文）
+8. 静态文件：`/` 返回 index.html，其余静态文件在 `/static/` 下
+9. 未登录访问 /api/logout 同样返回 401；不存在的 /api 路径返回 401 或 404
+10. /api/family/status 包含所有成员（包括管理员自己）
 
 ## 验收标准
 - [ ] 用户管理：`user add` 创建的用户能登录；密码以 argon2 哈希存储，数据库里没有明文

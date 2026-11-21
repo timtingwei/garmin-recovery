@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>恢复看板</title>
+  <meta name="theme-color" content="#1f6f8b">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="恢复看板">
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/static/icon.svg">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=Space+Grotesk:wght@500;600;700&display=swap">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <div class="app">
+    <nav class="side" aria-label="主导航">
+      <div class="brand">恢复看板</div>
+      <div id="sideTabs"></div>
+      <div class="who" id="who"></div>
+    </nav>
+    <main class="main" id="main"><div class="loading">加载中…</div></main>
+  </div>
+  <nav class="tabbar" id="tabbar" aria-label="主导航"></nav>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

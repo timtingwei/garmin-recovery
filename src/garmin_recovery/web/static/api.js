@@ -1,0 +1,33 @@
+// 所有请求集中在这里。401 时抛出 AuthError，由 app.js 回到登录页。
+export class AuthError extends Error {}
+
+async function req(method, path, body) {
+  const r = await fetch(path, {
+    method,
+    credentials: "same-origin",
+    headers: body ? { "Content-Type": "application/json" } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (r.status === 401 && path !== "/api/login") throw new AuthError();
+  if (!r.ok) {
+    let detail = r.statusText;
+    try { detail = (await r.json()).detail ?? detail; } catch (_) {}
+    const e = new Error(typeof detail === "string" ? detail : "请求失败");
+    e.status = r.status;
+    throw e;
+  }
+  return r.status === 204 ? null : r.json();
+}
+
+export const api = {
+  login: (username, password) => req("POST", "/api/login", { username, password }),
+  logout: () => req("POST", "/api/logout"),
+  me: () => req("GET", "/api/me"),
+  settings: (changes) => req("PATCH", "/api/me/settings", changes),
+  today: (date) => req("GET", "/api/today" + (date ? `?date=${date}` : "")),
+  trends: (metric, days) => req("GET", `/api/trends?metric=${metric}&days=${days}`),
+  activities: (before, limit = 30) =>
+    req("GET", `/api/activities?limit=${limit}` + (before ? `&before=${encodeURIComponent(before)}` : "")),
+  activity: (id) => req("GET", `/api/activities/${encodeURIComponent(id)}`),
+  family: () => req("GET", "/api/family/status"),
+};

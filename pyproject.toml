@@ -7,13 +7,16 @@ dependencies = [
     "garminconnect==0.3.20",
     "typer>=0.12",
     "python-dotenv>=1.0",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "argon2-cffi>=23.1",
 ]
 
 [project.scripts]
 garmin-recovery = "garmin_recovery.cli:app"
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.11"]
+dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.11", "httpx>=0.27"]
 
 [build-system]
 requires = ["hatchling"]
