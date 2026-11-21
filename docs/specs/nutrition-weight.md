@@ -127,6 +127,8 @@ def weight_series(store, account_id, start, end) -> list[WeightPoint]   # 每天
    weekly_rate_kg 0–1.0；PATCH 不能修改 day；修改、删除同样只允许 7 天内（含今天）的记录，超出返回 422
 10. `save_as_item` 创建的常用食物 use_count = 1（这次就算用过一次）
 11. kcal 趋势中漏记天的 `intake`：有记录时为实际记录的合计（可能不全），没有任何记录时为 null
+12. `/api/today` 和 `/api/food` 的 `energy.complete` 表示这一天的记录状态（有记录且没标记"没记全"），今天也照此计算；
+    今天的消耗和缺口只到当前时间，界面上标注"截至目前"。只有 kcal 趋势的汇总和校准把今天排除在外（决议 5）
 
 ## 验收标准
 - [ ] 记录一餐后，/api/food 和 /api/today 的汇总立即更新；修改、删除同样生效
