@@ -160,6 +160,12 @@ function handle(e) {
   else showError(e);
 }
 
+// 只刷新"我的"页的同步/补拉区域；不在"我的"页或区域不存在时整页渲染
+function renderSyncArea() {
+  const el = $("#syncArea");
+  if (state.page === "me" && el) el.innerHTML = me.syncArea(state); else render();
+}
+
 // 同步状态自动刷新（Codex PR 24）：同步中每 5 秒查一次；冷却中到期时刷新，让按钮恢复可点
 let syncTimer = null;
 function scheduleSyncRefresh() {
@@ -178,7 +184,7 @@ function scheduleSyncRefresh() {
       [state.sync, state.backfill] = await fresh(gen, Promise.all([api.syncStatus(), api.backfillStatus()]));
     } catch (e) { return handle(e); }
     if (wasBackfilling && !state.backfill.running) clearDataCaches();
-    render(); scheduleSyncRefresh();
+    renderSyncArea(); scheduleSyncRefresh();
   }, wait);
 }
 
@@ -189,12 +195,14 @@ async function syncNow() {
   for (;;) {
     state.sync = await fresh(gen, api.syncStatus()).catch(handle);
     if (!state.sync) return;
-    if (state.page === "me") render();
+    if (state.page === "me") renderSyncArea();
     if (!state.sync.running) break;
     await new Promise((r) => setTimeout(r, 3000));
   }
   clearDataCaches();
-  if (gen === state.gen) await go(state.page);  // 重新加载当前所在的页面（不管是否还在"我的"）（Codex PR 24）
+  if (gen !== state.gen) return;
+  if (state.page === "me") renderSyncArea();  // "我的"页没有健康数据，只刷新同步区域，保留正在填写的表单
+  else await go(state.page);  // 重新加载当前所在的页面（不管是否还在"我的"）（Codex PR 24）
 }
 
 // 数据有变化（同步、补拉、绑定）：清空健康数据缓存，下次打开页面时重新加载

@@ -89,6 +89,11 @@ function backfillRows(bf, ui) {
       <button class="add" data-backfill ${bf?.running ? "disabled" : ""}>${bf?.running ? "补拉中…" : "开始"}</button></span></div>`;
 }
 
+// 同步和补拉状态：轮询时只替换这一块，不整页重绘（避免清空正在填写的表单）（Codex PR 26）
+export function syncArea(state) {
+  return syncRows(state.sync) + backfillRows(state.backfill, state.ui);
+}
+
 function garminCard(state) {
   const g = state.garmin, ui = state.ui;
   if (!g) return '<section class="card"><h2>Garmin 账号</h2><p class="reason">加载中…</p></section>';
@@ -101,8 +106,7 @@ function garminCard(state) {
       ${set(who, `${regionName(g.region)}${g.auth_expired ? " · Garmin 登录已失效，请重新登录" : ""}`, status)}
       ${test}
       ${ui.garminForm || g.auth_expired ? bindForm(g, ui) : `<div class="set"><span class="k">连接<small>检查 Garmin 登录是否有效</small></span><span class="acts"><button class="add" data-garmin-test ${ui.busy ? "disabled" : ""}>测试连接</button> <button class="add" data-garmin-form>重新登录</button></span></div>`}
-      ${syncRows(state.sync)}
-      ${backfillRows(state.backfill, ui)}
+      <div id="syncArea">${syncArea(state)}</div>
     </section>`;
 }
 
