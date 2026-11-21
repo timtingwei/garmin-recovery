@@ -7,7 +7,7 @@ import json
 import sqlite3
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -72,6 +72,16 @@ DATA_TABLES = (
 )  # fmt: skip
 QUERYABLE = (*DATA_TABLES, "sync_log")
 DAY_TABLES = {"daily_hrv", "daily_sleep", "daily_stats", "daily_nutrition", "activity"}
+PK_COLS: dict[str, tuple[str, ...]] = {
+    "daily_hrv": ("day",),
+    "daily_sleep": ("day",),
+    "daily_stats": ("day",),
+    "hr_sample": ("ts_utc",),
+    "activity": ("id",),
+    "activity_hr_zone": ("activity_id", "zone"),
+    "weigh_in": ("ts_utc",),
+    "profile": (),  # 每个账号一行
+}
 
 
 def _now() -> str:
@@ -121,6 +131,15 @@ class Store:
         self.db = sqlite3.connect(str(path))
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        self._last_fetch: datetime | None = None
+
+    def _fetch_ts(self) -> str:
+        """raw_payload.fetched_at：微秒精度，并且在本连接内严格递增，保证"后抓取的胜出"。"""
+        now = datetime.now(UTC)
+        if self._last_fetch is not None and now <= self._last_fetch:
+            now = self._last_fetch + timedelta(microseconds=1)
+        self._last_fetch = now
+        return now.isoformat(timespec="microseconds")
 
     # ------------------------------------------------------------ 账号
 
@@ -161,12 +180,31 @@ class Store:
                 "INSERT INTO raw_payload (account_id, kind, key, json, fetched_at) "
                 "VALUES (?, ?, ?, ?, ?) ON CONFLICT (account_id, kind, key) "
                 "DO UPDATE SET json = excluded.json, fetched_at = excluded.fetched_at",
-                (account_id, kind, key, json.dumps(payload, ensure_ascii=False), _now()),
+                (account_id, kind, key, json.dumps(payload, ensure_ascii=False), self._fetch_ts()),
             )
 
+    def apply_raw(self, account_id: int, kind: str, key: str, payload: Any) -> None:
+        """保存一条原始数据并更新结构化表：先撤销旧原始数据解析出的行，再写入新行。
+
+        这样 Garmin 修正数据（心率点变成 null、某晚睡眠被删除、运动被删除）后，
+        失效的记录不会残留，结果与 rebuild 一致。
+        """
+        acc = self.get_account_by_id(account_id)
+        tz = acc.timezone if acc else "UTC"
+        row = self.db.execute(
+            "SELECT json FROM raw_payload WHERE account_id = ? AND kind = ? AND key = ?",
+            (account_id, kind, key),
+        ).fetchone()
+        if row is not None:
+            self.delete_rows(account_id, rows_from_raw(kind, key, json.loads(row["json"]), tz))
+        self.save_raw(account_id, kind, key, payload)
+        self.upsert(account_id, rows_from_raw(kind, key, payload, tz))
+
     def iter_raw(self, account_id: int) -> Iterator[tuple[str, str, Any]]:
+        """按抓取先后返回原始数据（rebuild 依赖这个顺序：后抓取的胜出）。"""
         cur = self.db.execute(
-            "SELECT kind, key, json FROM raw_payload WHERE account_id = ? ORDER BY kind, key",
+            "SELECT kind, key, json FROM raw_payload WHERE account_id = ? "
+            "ORDER BY fetched_at, kind, key",
             (account_id,),
         )
         for row in cur.fetchall():
@@ -199,6 +237,18 @@ class Store:
                 self.db.execute(
                     f"INSERT OR REPLACE INTO {table} ({','.join(cols)}) VALUES ({marks})",  # noqa: S608
                     (account_id, *data.values()),
+                )
+
+    def delete_rows(self, account_id: int, rows: Sequence[parse.Row]) -> None:
+        """按各表主键删除这些行（只删本账号的）。"""
+        with self.db:
+            for r in rows:
+                table = ROW_TABLE[type(r)]
+                cols = PK_COLS[table]
+                where = "".join(f" AND {c} = ?" for c in cols)
+                self.db.execute(
+                    f"DELETE FROM {table} WHERE account_id = ?{where}",  # noqa: S608
+                    (account_id, *(_sql_value(getattr(r, c)) for c in cols)),
                 )
 
     def query(

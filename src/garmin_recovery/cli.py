@@ -12,7 +12,14 @@ import typer
 from garmin_recovery import config
 from garmin_recovery.ingest.source import AuthExpired
 from garmin_recovery.storage.db import Account, Store
-from garmin_recovery.sync import SyncResult, backfill_account, import_raw_dir, sync_account
+from garmin_recovery.sync import (
+    SyncResult,
+    backfill_account,
+    import_raw_dir,
+    local_today,
+    log_auth_failure,
+    sync_account,
+)
 
 app = typer.Typer(no_args_is_help=True, help="Garmin 健康数据同步")
 account_app = typer.Typer(no_args_is_help=True, help="管理 Garmin 账号")
@@ -102,10 +109,10 @@ def sync(name: Annotated[str | None, typer.Argument()] = None) -> None:
         try:
             src = _source(acc)
         except AuthExpired:
-            typer.echo(f"✗ {acc.name}: 认证失效，请运行 garmin-recovery login {acc.name}", err=True)
-            all_ok = False
+            all_ok &= _report(acc.name, log_auth_failure(store, acc.id))
             continue
-        all_ok &= _report(acc.name, sync_account(store, acc.id, src, date.today()))
+        today = local_today(acc.timezone)
+        all_ok &= _report(acc.name, sync_account(store, acc.id, src, today))
     if not all_ok:
         raise typer.Exit(1)
 
@@ -118,9 +125,10 @@ def backfill(name: str, days: Annotated[int, typer.Option(min=1)] = 365) -> None
     try:
         src = _source(acc)
     except AuthExpired:
-        typer.echo(f"✗ {name}: 认证失效，请运行 garmin-recovery login {name}", err=True)
+        _report(name, log_auth_failure(store, acc.id))
         raise typer.Exit(1) from None
-    if not _report(name, backfill_account(store, acc.id, src, date.today(), days)):
+    today = local_today(acc.timezone)
+    if not _report(name, backfill_account(store, acc.id, src, today, days)):
         raise typer.Exit(1)
 
 

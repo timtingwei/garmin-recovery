@@ -16,9 +16,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from garmin_recovery.ingest.source import DAILY_KINDS, AuthExpired, DataSource, RateLimited
-from garmin_recovery.storage.db import Store, rows_from_raw
+from garmin_recovery.storage.db import Store
 
 log = logging.getLogger(__name__)
 
@@ -77,8 +78,7 @@ class _Runner:
                 attempt += 1
 
     def store_raw(self, kind: str, key: str, payload: Any) -> None:
-        self.store.save_raw(self.account_id, kind, key, payload)
-        self.store.upsert(self.account_id, rows_from_raw(kind, key, payload, self.tz))
+        self.store.apply_raw(self.account_id, kind, key, payload)
 
     def optional(self, label: str, kind: str, key: str, fn: Callable[..., Any], *args: Any) -> Any:
         """非每日数据（资料、设备、运动、体重、区间）：普通错误只记日志，不中断。"""
@@ -201,15 +201,28 @@ def backfill_account(
 
 def import_raw_dir(store: Store, account_id: int, path: Path) -> int:
     """导入 scripts/backfill_raw.py 保存的目录（<kind>/<key>.json，meta/profile.json 等）。"""
-    acc = store.get_account_by_id(account_id)
-    tz = acc.timezone if acc else "UTC"
     n = 0
     for f in sorted(Path(path).glob("*/*.json")):
         kind, key = f.parent.name, f.stem
         if kind == "meta":
             kind, key = key, "latest"
         payload = json.loads(f.read_text(encoding="utf-8"))
-        store.save_raw(account_id, kind, key, payload)
-        store.upsert(account_id, rows_from_raw(kind, key, payload, tz))
+        store.apply_raw(account_id, kind, key, payload)
         n += 1
     return n
+
+
+def log_auth_failure(store: Store, account_id: int) -> SyncResult:
+    """数据源初始化时认证就失败（还没进入同步）：也写一行 sync_log，让 status 能标出失效账号。"""
+    now = _now()
+    store.log_sync(account_id, now, now, 0, 0, "auth_expired")
+    return SyncResult(days_ok=0, days_failed=0, failed_days=[], error="auth_expired")
+
+
+def local_today(timezone: str, now: datetime | None = None) -> date:
+    """账号所在时区的"今天"。now 必须带时区，默认当前时间。"""
+    if now is None:
+        now = datetime.now(UTC)
+    elif now.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    return now.astimezone(ZoneInfo(timezone)).date()

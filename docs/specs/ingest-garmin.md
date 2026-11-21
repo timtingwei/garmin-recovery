@@ -208,6 +208,9 @@ def import_raw_dir(store, account_id, path: Path) -> int       # 返回导入的
    CLI 在 GarminSource 初始化时认证失败的路径调用它
 4. **按账号时区计算"今天"**：新增 `sync.local_today(timezone: str, now: datetime | None = None) -> date`，
    返回 now（默认当前时间，必须带时区）在该时区下的日期；CLI 的 sync 和 backfill 对每个账号分别使用它
+5. （Tester 提出的缺口，Lead 决定）运动从列表中消失时，它的 activity_hr_zone 行保留（按运动 ID 单独保存，
+   metrics 阶段按 activity 表关联过滤）；`local_today` 收到不带时区的 now 时抛 ValueError；
+   fetched_at 在同一个 Store 连接内严格递增，不会出现相同值
 
 ## 验收标准
 - [ ] 解析：给定 fixture JSON，正确解析出上表所有字段；字段缺失时存 NULL，不报错
