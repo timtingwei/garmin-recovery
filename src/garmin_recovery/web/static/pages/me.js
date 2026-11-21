@@ -20,6 +20,10 @@ export function render(state, family) {
       ${set("恢复与负荷", "恢复分、HRV、负荷", toggle("show_recovery", s.show_recovery))}
       ${set("基础睡眠需求", "用于计算睡眠需求和睡眠债", sel("base_sleep_hours", [6.5, 7, 7.5, 8, 8.5, 9].map((h) => [h, h + " 小时"]), s.base_sleep_hours))}
     </section>
+    ${s.show_food ? `<section class="card"><h2>减重目标</h2>
+      ${set("目标体重", "不填表示只看趋势", `<input id="goalTarget" data-goal type="number" step="0.5" min="20" max="300" value="${state.goal?.target_kg ?? ""}" placeholder="kg" style="width:6em;font:inherit;color:var(--fg);background:var(--surface-2);border:1px solid var(--line);border-radius:8px;padding:4px 8px">`)}
+      ${set("每周减重速度", "建议摄入据此计算，不低于安全下限", `<select id="goalRate" data-goal>${[0, 0.25, 0.5, 0.75, 1].map((v) => `<option value="${v}" ${Number(state.goal?.weekly_rate_kg ?? 0.5) === v ? "selected" : ""}>${v} kg</option>`).join("")}</select>`)}
+    </section>` : ""}
     ${me.is_admin && family ? `<section class="card"><h2>家庭成员同步状态</h2>
       ${family.map((m) => set(esc(m.display_name), `${m.region === "cn" ? "中国区" : "国际区"} · 最近同步 ${m.last_sync_at ? new Date(m.last_sync_at).toLocaleString() : "—"}`,
         m.auth_expired ? '<span class="pill bad">认证失效</span>' : m.last_sync_error ? '<span class="pill warn">同步失败</span>' : m.last_sync_at ? '<span class="pill good">正常</span>' : '<span class="pill warn">未同步</span>')).join("")}

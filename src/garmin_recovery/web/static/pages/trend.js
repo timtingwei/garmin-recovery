@@ -1,9 +1,10 @@
-import { bars, css, line, niceRange, ticksFor } from "../charts.js";
-import { WK, hm, soon } from "../util.js";
+import { bars, css, kcal as kcalChart, line, niceRange, ticksFor, weight as weightChart } from "../charts.js";
+import { WK, hm } from "../util.js";
 
 export const CHARTS = [["recovery", "恢复"], ["hrv", "HRV"], ["rhr", "静息心率"], ["sleep", "睡眠"], ["strain", "负荷"], ["kcal", "热量缺口"], ["weight", "体重"], ["activity_days", "运动频次"]];
 const zoneColor = (v) => css(v >= 67 ? "--good" : v >= 34 ? "--warn" : "--bad");
 const f1 = (v) => v == null ? "—" : (Math.round(v * 10) / 10).toString();
+const f0 = (v) => v == null ? "—" : Math.round(v).toLocaleString();
 
 function calendar(points, days) {
   const first = new Date(points[0].day + "T00:00:00");
@@ -24,10 +25,7 @@ function calendar(points, days) {
 export function render(state, data) {
   const { chart, range } = state.trend;
   let title = "", body = "", stats = [];
-  if (chart === "kcal" || chart === "weight") {
-    title = chart === "kcal" ? "热量缺口" : "体重";
-    body = soon(title + "图表");
-  } else if (!data) {
+  if (!data) {
     body = '<div class="loading">加载中…</div>';
   } else {
     const p = data.points, s = data.summary;
@@ -45,6 +43,11 @@ export function render(state, data) {
         stats = [["平均", hm(s.avg)], ["不足 7 小时", s.short_days + " 天"], [`累计睡眠债（按 ${base}h）`, hm(s.sleep_debt_hours)]]; break; }
       case "strain": title = "每日负荷（0–21）"; body = bars(p, 0, 21, [0, 7, 14, 21], css("--strain"), undefined, (v) => `负荷 ${v}`);
         stats = [["平均负荷", f1(s.avg)], ["高负荷（≥14）", s.high_days + " 天"], ["最高", f1(s.max)]]; break;
+      case "kcal": { title = "每日摄入、消耗与缺口（kcal）";
+        body = kcalChart(p) + `<div class="legend" style="margin-top:8px"><span><i style="background:var(--burn)"></i>消耗（Garmin）</span><span><i style="background:var(--intake)"></i>摄入</span><span>浅色 = 没记全，不计入</span>${range <= 7 ? "<span>柱顶数字 = 当日缺口</span>" : ""}</div>`;
+        stats = [["平均摄入", f0(s.avg_intake)], ["平均消耗", f0(s.avg_burn)], ["平均缺口", f0(s.avg_deficit)], ["理论减重", s.theoretical_kg == null ? "—" : s.theoretical_kg.toFixed(1) + " kg"], ["漏记", s.missing_days + " 天"]]; break; }
+      case "weight": title = "体重（kg）：点为每次称重，线为趋势"; body = weightChart(p);
+        stats = [["当前趋势", s.current_trend == null ? "—" : s.current_trend.toFixed(1) + " kg"], ["区间变化", s.change_kg == null ? "—" : (s.change_kg > 0 ? "+" : "") + s.change_kg.toFixed(1) + " kg"], ["每周速度", s.weekly_rate_kg == null ? "—" : (s.weekly_rate_kg > 0 ? "+" : "") + s.weekly_rate_kg.toFixed(2) + " kg"]]; break;
       case "activity_days": title = "运动日历：每格显示时长和消耗"; body = calendar(p, range);
         stats = [["运动天数", `${s.active_days} / ${range} 天`], ["总时长", hm(s.total_duration_s / 3600)], ["总消耗", s.total_kcal.toLocaleString() + " kcal"], ["每周平均", f1(s.avg_active_days_per_week) + " 天"]]; break;
     }

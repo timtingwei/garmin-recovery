@@ -1,4 +1,71 @@
-import { soon } from "../util.js";
-export function render() {
-  return `<div class="page-head"><h1>饮食</h1></div><section class="card">${soon("饮食记录")}</section>`;
+import { esc } from "../util.js";
+
+export const MEAL_NAMES = { breakfast: "早餐", lunch: "午餐", dinner: "晚餐", snack: "加餐" };
+const SERVINGS = [0.5, 1, 1.5, 2];
+const round = (v) => (v == null ? "—" : Math.round(v).toLocaleString());
+
+// 按当前时间推荐一个餐别
+export function defaultMeal() {
+  const h = new Date().getHours();
+  return h < 10 ? "breakfast" : h < 15 ? "lunch" : h < 21 ? "dinner" : "snack";
+}
+
+export function render(state, data) {
+  const f = state.food, e = data.energy, over = e.status === "over";
+  const days = [...Array(7)].map((_, i) => {
+    const d = new Date(state.baseDay + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() - i);
+    const iso = d.toISOString().slice(0, 10);
+    return `<option value="${iso}" ${iso === data.day ? "selected" : ""}>${i === 0 ? "今天" : i === 1 ? "昨天" : iso.slice(5).replace("-", "月") + "日"}</option>`;
+  }).join("");
+  const missing = ["breakfast", "lunch", "dinner"].filter((m) => !e.meals[m].count);
+  const hint = data.day === state.baseDay && missing.length && new Date().getHours() >= 20 && !data.incomplete
+    ? `<p class="reason">今天还没有记录${missing.map((m) => MEAL_NAMES[m]).join("、")}</p>` : "";
+
+  const meals = Object.entries(MEAL_NAMES).map(([m, name]) => {
+    const rows = data.logs.filter((x) => x.meal === m).map((x) => `
+      <div class="meal"><span class="k"></span><span>${esc(x.name)}${x.servings !== 1 ? ` <span class="act-meta">× ${x.servings}</span>` : ""}</span>
+        <span class="num">${round(x.kcal)} kcal <button class="x" data-del-log="${x.id}" aria-label="删除">×</button></span></div>`).join("");
+    return `<div class="meal"><span class="k">${name}</span><span class="act-meta">${e.meals[m].count ? "" : "还没有记录"}</span><span class="num">${e.meals[m].count ? round(e.meals[m].kcal) + " kcal" : ""}</span></div>${rows}`;
+  }).join("");
+
+  const items = data.items.map((it) => `<button class="chip" data-add-item="${it.id}" title="${esc(it.serving_desc || "")}">${esc(it.name)} · ${round(it.kcal_per_serving)}</button>`).join("")
+    || '<p class="reason">手动记录时勾选"存为常用"，以后点一下就能添加</p>';
+  const servingOpts = SERVINGS.map((v) => `<option value="${v}" ${v === 1 ? "selected" : ""}>${v} 份</option>`).join("") + '<option value="custom">自定义…</option>';
+
+  return `
+  <div class="page-head"><h1>饮食</h1><select id="foodDay" data-food-day aria-label="日期">${days}</select></div>
+  <div class="grid food">
+    <section class="card">
+      <h2>${data.day === state.baseDay ? "今日" : data.day.slice(5).replace("-", "月") + "日"}热量</h2>
+      <div class="row"><span>已吃 <span class="big">${round(e.intake_kcal)}</span> / 建议 ${round(e.suggested_kcal)} kcal</span>
+        ${e.suggested_kcal != null ? `<span class="pill ${over ? "bad" : "good"}">${over ? "超出 " + round(-e.remaining_kcal) : "还可以吃 " + round(e.remaining_kcal)}</span>` : ""}</div>
+      <div class="meter" style="margin:10px 0 6px"><i style="width:${Math.min(100, (e.ratio || 0) * 100)}%;background:var(${over ? "--bad" : "--intake"})"></i></div>
+      <div class="legend"><span>Garmin 估算消耗 ${round(e.burn_kcal)}${data.day === state.baseDay ? "（截至目前）" : ""}</span>${e.deficit_kcal != null ? `<span>缺口 ${round(e.deficit_kcal)}${data.day === state.baseDay ? "（截至目前）" : ""}</span>` : ""}<span>目标每周 −${state.goal?.weekly_rate_kg ?? 0.5} kg</span></div>
+      ${e.floor_applied ? '<p class="reason">目标减重速度过快，已按安全下限给出建议</p>' : ""}
+      ${e.calibration_reason ? "" : '<p class="reason">建议摄入已按你的实际体重变化校准</p>'}
+      ${hint}
+      <div style="margin-top:8px">${meals}</div>
+      <div class="set"><span class="k">这天没记全<small>打开后这天不计入缺口和校准</small></span><button class="toggle ${data.incomplete ? "" : "off"}" data-incomplete aria-pressed="${data.incomplete}" aria-label="这天没记全"></button></div>
+    </section>
+    <section class="card">
+      <h2>记录一餐</h2>
+      <form class="add-form" id="logForm">
+        <div class="seg" role="group" aria-label="餐别">${Object.entries(MEAL_NAMES).map(([m, n]) => `<button type="button" data-meal="${m}" aria-pressed="${f.meal === m}">${n}</button>`).join("")}</div>
+        <input id="logName" placeholder="吃了什么" maxlength="80" autocomplete="off">
+        <div class="row" style="flex-wrap:nowrap;gap:8px"><input id="logKcal" type="number" inputmode="numeric" min="0" max="10000" placeholder="卡路里" style="flex:1;min-width:0">
+          <select id="logServings">${servingOpts}</select></div>
+        <label class="check"><input type="checkbox" id="saveItem"> 存为常用</label>
+        <div class="err" id="logErr"></div>
+        <button type="submit" class="primary">记录到${MEAL_NAMES[f.meal]}</button>
+      </form>
+      <h2 style="margin-top:16px">常用食物 · 点一下记到${MEAL_NAMES[f.meal]}</h2>
+      <div class="foods">${items}</div>
+      <h2 style="margin-top:18px">记录体重</h2>
+      <form class="row" id="weightForm" style="flex-wrap:nowrap;gap:8px">
+        <input id="weightKg" type="number" inputmode="decimal" step="0.1" min="20" max="300" placeholder="体重 kg" style="flex:1;min-width:0">
+        <button type="submit" class="add">记录</button>
+      </form>
+      <p class="sub" id="weightInfo">${f.weightInfo || ""}</p>
+    </section>
+  </div>`;
 }

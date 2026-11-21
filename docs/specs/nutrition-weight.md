@@ -101,6 +101,35 @@ def weight_series(store, account_id, start, end) -> list[WeightPoint]   # 每天
 
 /api/today 和 /api/trends（kcal、weight）使用 report/energy.py 的结果。
 
+## 与 web 的衔接（2026-11-21，Lead 补充）
+本 PR 补上 web 规格里暂缓的三处（见 web.md「与 nutrition-weight 的范围划分」）：
+- `/api/today` 的 `energy` 字段：`{intake_kcal, burn_kcal, suggested_kcal, remaining_kcal, deficit_kcal, ratio, status, floor_applied, complete, meals}`，
+  status ∈ `under`（≤ 100%，绿色）/ `over`（> 100%，红色）；没有任何饮食记录时 intake_kcal = 0、complete = false
+- `/api/trends?metric=kcal`：points 每天 `{day, value: 缺口或 null, intake, burn, complete}`；
+  summary：`avg_intake`、`avg_burn`、`avg_deficit`、`theoretical_kg`（只算完整天）、`missing_days`
+- `/api/trends?metric=weight`：points 每天 `{day, value: 称重值或 null, trend}`；summary：`current_trend`、`change_kg`、`weekly_rate_kg`
+- 前端：饮食页（按样稿：今日热量、各餐记录、添加/修改/删除、常用食物一键添加、记录体重、"这天没记全"开关）、
+  今日页热量环和热量卡片、趋势页热量缺口和体重图表、"我的"页目标设置（目标体重、每周减重速度）
+- web 验收标准中原来移到本规格的 kcal、weight 两项，在本 PR 一并验收
+
+## 规格缺口决议（2026-11-21，Tester 提出，Lead 决定）
+1. 本期不提供修改常用食物的接口；需要改时删除后重新添加（已有记录是快照，不受影响）
+2. "最近 14 天平均消耗"= 今天之前的 14 天（D−14 … D−1），没有消耗数据的天不计入
+3. 安全下限按 profile.sex 判断，不区分大小写：`FEMALE` 用 1200；其他（`MALE`、None、未知）用 1500（取较高的下限更安全）。
+   结果正好等于下限时 floor_applied = False
+4. kcal 趋势汇总中的 `avg_burn` 是区间内所有有消耗数据的天（不只是完整天）；`avg_intake`、`avg_deficit`、`theoretical_kg` 只算完整天
+5. **今天不计入汇总和校准**：今天还没结束，即使有记录也视为不完整——kcal 趋势的 points 里今天 `complete=false`，
+   不计入 avg_intake / avg_deficit / theoretical_kg / missing_days；校准窗口本来就到昨天为止
+6. PATCH 只改 servings（不传 kcal）时，kcal 按比例换算：新 kcal = 原 kcal ÷ 原份数 × 新份数；同时传了 kcal 则用传入值
+7. 当天不完整时 `deficit_kcal` 为 null
+8. `energy.meals` = `{breakfast|lunch|dinner|snack: {kcal, count}}`，四个键都存在，没有记录时 `{kcal: 0, count: 0}`
+9. 取值范围：kcal 0–10000；servings 0.1–10；weight_kg 20–300；body_fat_pct 1–70；target_kg 20–300 或 null；
+   weekly_rate_kg 0–1.0；PATCH 不能修改 day；修改、删除同样只允许 7 天内（含今天）的记录，超出返回 422
+10. `save_as_item` 创建的常用食物 use_count = 1（这次就算用过一次）
+11. kcal 趋势中漏记天的 `intake`：有记录时为实际记录的合计（可能不全），没有任何记录时为 null
+12. `/api/today` 和 `/api/food` 的 `energy.complete` 表示这一天的记录状态（有记录且没标记"没记全"），今天也照此计算；
+    今天的消耗和缺口只到当前时间，界面上标注"截至目前"。只有 kcal 趋势的汇总和校准把今天排除在外（决议 5）
+
 ## 验收标准
 - [ ] 记录一餐后，/api/food 和 /api/today 的汇总立即更新；修改、删除同样生效
 - [ ] 从常用食物添加时带出卡路里，份数可改；use_count 增加；常用食物按 use_count 排序

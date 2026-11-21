@@ -94,7 +94,12 @@ def test_today_matches_daily_summary(world: World) -> None:
                 "activities", "burn_kcal", "day", "energy"):  # fmt: skip
         assert key in body, key
     assert body["day"] == "2026-11-20"
-    assert body["energy"] is None  # 本 PR 不含热量环（nutrition-weight）
+    # 热量环由 nutrition-weight 提供（键名见该规格「与 web 的衔接」）
+    assert isinstance(body["energy"], dict)
+    assert set(body["energy"]) >= {
+        "intake_kcal", "burn_kcal", "suggested_kcal", "remaining_kcal", "deficit_kcal",
+        "ratio", "status", "floor_applied", "complete", "meals",
+    }  # fmt: skip
     assert_matches(body, exp)
     assert body["recovery"]["score"] is not None
     assert body["burn_kcal"] == 2000
@@ -171,10 +176,18 @@ def test_trends_shape(world: World, metric: str, days: int) -> None:
 
 
 @pytest.mark.parametrize("metric", ["kcal", "weight"])
-def test_trends_kcal_weight_not_available(world: World, metric: str) -> None:
+def test_trends_kcal_weight_available(world: World, metric: str) -> None:
+    """nutrition-weight 补上了 kcal、weight（原来返回 422 metric_not_available）。
+    详细数值见 tests/test_nutrition_api.py。"""
     r = world.alice().get("/api/trends", params={"metric": metric, "days": 7})
-    assert r.status_code == 422
-    assert "metric_not_available" in r.text
+    assert r.status_code == 200, r.text
+    assert "metric_not_available" not in r.text
+    body = r.json()
+    assert body["metric"] == metric
+    assert body["days"] == 7
+    assert [p["day"] for p in body["points"]] == [d.isoformat() for d in window(D, 7)]
+    assert all("value" in p for p in body["points"])
+    assert isinstance(body["summary"], dict)
 
 
 @pytest.mark.parametrize(

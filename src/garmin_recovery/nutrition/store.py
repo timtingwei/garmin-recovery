@@ -1,0 +1,254 @@
+"""饮食记录、常用食物、手动体重、减重目标。全部按 account_id 隔离；手动数据放在独立的表里，
+ingest 的 rebuild 和范围删除不会动它们（docs/specs/nutrition-weight.md「已决定的问题」第 4 条）。"""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime
+from typing import Any
+
+from garmin_recovery.storage.db import Store
+
+MEALS = ("breakfast", "lunch", "dinner", "snack")
+DEFAULT_WEEKLY_RATE = 0.5
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS food_item (
+    id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL, name TEXT NOT NULL,
+    kcal_per_serving REAL NOT NULL, serving_desc TEXT, protein_g REAL, fat_g REAL, carbs_g REAL,
+    use_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS food_log (
+    id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL, day TEXT NOT NULL, meal TEXT NOT NULL,
+    food_item_id INTEGER, name TEXT NOT NULL, servings REAL NOT NULL, kcal REAL NOT NULL,
+    protein_g REAL, fat_g REAL, carbs_g REAL, created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS food_log_day ON food_log (account_id, day);
+CREATE TABLE IF NOT EXISTS food_day (
+    account_id INTEGER NOT NULL, day TEXT NOT NULL, incomplete INTEGER NOT NULL,
+    PRIMARY KEY (account_id, day));
+CREATE TABLE IF NOT EXISTS manual_weigh_in (
+    id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL, ts_utc TEXT NOT NULL,
+    weight_kg REAL NOT NULL, body_fat_pct REAL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS weight_goal (
+    account_id INTEGER PRIMARY KEY, target_kg REAL, weekly_rate_kg REAL NOT NULL, start_day TEXT);
+"""
+LOG_COLS = (
+    "id",
+    "day",
+    "meal",
+    "name",
+    "kcal",
+    "servings",
+    "food_item_id",
+    "protein_g",
+    "fat_g",
+    "carbs_g",
+)
+ITEM_COLS = (
+    "id",
+    "name",
+    "kcal_per_serving",
+    "serving_desc",
+    "use_count",
+    "protein_g",
+    "fat_g",
+    "carbs_g",
+)
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _day(d: date | str) -> str:
+    return d.isoformat() if isinstance(d, date) else date.fromisoformat(d).isoformat()
+
+
+class NutritionStore:
+    def __init__(self, store: Store) -> None:
+        self.db = store.db
+        self.db.executescript(SCHEMA)
+
+    # ------------------------------------------------------------ 饮食记录
+    def add_log(
+        self,
+        account_id: int,
+        day: date | str,
+        meal: str,
+        name: str,
+        kcal: float,
+        servings: float = 1.0,
+        *,
+        food_item_id: int | None = None,
+        protein_g: float | None = None,
+        fat_g: float | None = None,
+        carbs_g: float | None = None,
+    ) -> int:
+        """kcal 是这条记录的总卡路里（快照）。带 food_item_id 时该常用食物 use_count + 1。"""
+        if meal not in MEALS:
+            raise ValueError(f"invalid meal {meal!r}")
+        with self.db:
+            if food_item_id is not None:
+                self.item(account_id, food_item_id)  # 不属于该账号 → KeyError
+                self.db.execute(
+                    "UPDATE food_item SET use_count = use_count + 1 "
+                    "WHERE id = ? AND account_id = ?",
+                    (food_item_id, account_id),
+                )
+            cur = self.db.execute(
+                "INSERT INTO food_log (account_id, day, meal, food_item_id, name, servings, kcal, "
+                "protein_g, fat_g, carbs_g, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (account_id, _day(day), meal, food_item_id, name, servings, kcal,
+                 protein_g, fat_g, carbs_g, _now()),
+            )  # fmt: skip
+        assert cur.lastrowid is not None
+        return cur.lastrowid
+
+    def log(self, account_id: int, log_id: int) -> dict[str, Any]:
+        row = self.db.execute(
+            f"SELECT {', '.join(LOG_COLS)} FROM food_log WHERE id = ? AND account_id = ?",  # noqa: S608
+            (log_id, account_id),
+        ).fetchone()
+        if row is None:
+            raise KeyError(log_id)
+        return dict(row)
+
+    def update_log(self, account_id: int, log_id: int, **changes: Any) -> dict[str, Any]:
+        """可改 meal、kcal、servings、name、营养素。
+        只改 servings 时 kcal 按比例换算（缺口决议 6）。"""
+        cur = self.log(account_id, log_id)
+        allowed = {"meal", "kcal", "servings", "name", "protein_g", "fat_g", "carbs_g"}
+        bad = set(changes) - allowed
+        if bad:
+            raise ValueError(f"cannot change {sorted(bad)}")
+        if "meal" in changes and changes["meal"] not in MEALS:
+            raise ValueError("invalid meal")
+        if "servings" in changes and "kcal" not in changes and cur["servings"]:
+            changes["kcal"] = cur["kcal"] / cur["servings"] * changes["servings"]
+        if changes:
+            with self.db:
+                self.db.execute(
+                    f"UPDATE food_log SET {', '.join(f'{k} = ?' for k in changes)} "  # noqa: S608
+                    "WHERE id = ? AND account_id = ?",
+                    (*changes.values(), log_id, account_id),
+                )
+        return self.log(account_id, log_id)
+
+    def delete_log(self, account_id: int, log_id: int) -> None:
+        self.log(account_id, log_id)
+        with self.db:
+            self.db.execute(
+                "DELETE FROM food_log WHERE id = ? AND account_id = ?", (log_id, account_id)
+            )
+
+    def logs(self, account_id: int, day: date | str) -> list[dict[str, Any]]:
+        rows = self.db.execute(
+            f"SELECT {', '.join(LOG_COLS)} FROM food_log "  # noqa: S608
+            "WHERE account_id = ? AND day = ? ORDER BY id",
+            (account_id, _day(day)),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def logs_between(self, account_id: int, start: date, end: date) -> list[dict[str, Any]]:
+        rows = self.db.execute(
+            f"SELECT {', '.join(LOG_COLS)} FROM food_log "  # noqa: S608
+            "WHERE account_id = ? AND day >= ? AND day <= ?",
+            (account_id, start.isoformat(), end.isoformat()),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------ 常用食物
+    def add_item(
+        self,
+        account_id: int,
+        name: str,
+        kcal_per_serving: float,
+        serving_desc: str | None = None,
+        *,
+        protein_g: float | None = None,
+        fat_g: float | None = None,
+        carbs_g: float | None = None,
+        use_count: int = 0,
+    ) -> int:
+        with self.db:
+            cur = self.db.execute(
+                "INSERT INTO food_item (account_id, name, kcal_per_serving, serving_desc, "
+                "protein_g, fat_g, carbs_g, use_count, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (account_id, name, kcal_per_serving, serving_desc, protein_g, fat_g, carbs_g,
+                 use_count, _now()),
+            )  # fmt: skip
+        assert cur.lastrowid is not None
+        return cur.lastrowid
+
+    def item(self, account_id: int, item_id: int) -> dict[str, Any]:
+        row = self.db.execute(
+            f"SELECT {', '.join(ITEM_COLS)} FROM food_item WHERE id = ? AND account_id = ?",  # noqa: S608
+            (item_id, account_id),
+        ).fetchone()
+        if row is None:
+            raise KeyError(item_id)
+        return dict(row)
+
+    def items(self, account_id: int) -> list[dict[str, Any]]:
+        rows = self.db.execute(
+            f"SELECT {', '.join(ITEM_COLS)} FROM food_item WHERE account_id = ? "  # noqa: S608
+            "ORDER BY use_count DESC, id",
+            (account_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_item(self, account_id: int, item_id: int) -> None:
+        self.item(account_id, item_id)
+        with self.db:
+            self.db.execute(
+                "DELETE FROM food_item WHERE id = ? AND account_id = ?", (item_id, account_id)
+            )
+
+    # ------------------------------------------------------------ "这天没记全"
+    def set_incomplete(self, account_id: int, day: date | str, incomplete: bool) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT INTO food_day (account_id, day, incomplete) VALUES (?, ?, ?) "
+                "ON CONFLICT (account_id, day) DO UPDATE SET incomplete = excluded.incomplete",
+                (account_id, _day(day), int(incomplete)),
+            )
+
+    def incomplete_days(self, account_id: int) -> set[str]:
+        rows = self.db.execute(
+            "SELECT day FROM food_day WHERE account_id = ? AND incomplete = 1", (account_id,)
+        ).fetchall()
+        return {r["day"] for r in rows}
+
+    # ------------------------------------------------------------ 体重、目标
+    def add_weight(
+        self, account_id: int, ts_utc: str, weight_kg: float, body_fat_pct: float | None = None
+    ) -> int:
+        with self.db:
+            cur = self.db.execute(
+                "INSERT INTO manual_weigh_in "
+                "(account_id, ts_utc, weight_kg, body_fat_pct, created_at) VALUES (?, ?, ?, ?, ?)",
+                (account_id, ts_utc, weight_kg, body_fat_pct, _now()),
+            )
+        assert cur.lastrowid is not None
+        return cur.lastrowid
+
+    def manual_weights(self, account_id: int) -> list[dict[str, Any]]:
+        rows = self.db.execute(
+            "SELECT ts_utc, weight_kg, body_fat_pct FROM manual_weigh_in WHERE account_id = ?",
+            (account_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_goal(self, account_id: int) -> dict[str, Any]:
+        row = self.db.execute(
+            "SELECT target_kg, weekly_rate_kg FROM weight_goal WHERE account_id = ?", (account_id,)
+        ).fetchone()
+        return dict(row) if row else {"target_kg": None, "weekly_rate_kg": DEFAULT_WEEKLY_RATE}
+
+    def set_goal(self, account_id: int, target_kg: float | None, weekly_rate_kg: float) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT INTO weight_goal (account_id, target_kg, weekly_rate_kg, start_day) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT (account_id) DO UPDATE SET "
+                "target_kg = excluded.target_kg, weekly_rate_kg = excluded.weekly_rate_kg",
+                (account_id, target_kg, weekly_rate_kg, date.today().isoformat()),
+            )

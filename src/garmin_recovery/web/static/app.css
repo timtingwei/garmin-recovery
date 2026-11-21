@@ -201,3 +201,12 @@ button.toggle { border: 0; cursor: pointer; padding: 0 }
 .chart svg .hit { cursor: pointer }
 .chart svg .hit:hover { fill: color-mix(in srgb, var(--fg) 6%, transparent) }
 .cell[data-tip] { cursor: pointer }
+/* 饮食页 */
+.add-form { display: grid; gap: 8px }
+.add-form input, .add-form select, #weightForm input, select#foodDay { font: inherit; color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px }
+.add-form .seg { justify-self: start }
+.add-form .primary { font: inherit; border: 0; border-radius: 10px; padding: 10px; background: var(--accent); color: var(--surface); font-weight: 700; cursor: pointer }
+.check { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted) }
+.err { color: var(--bad); font-size: 13px; min-height: 1em }
+button.x { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 16px; padding: 0 0 0 6px }
+button.x:hover { color: var(--bad) }

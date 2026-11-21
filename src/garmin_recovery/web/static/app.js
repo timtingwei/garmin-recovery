@@ -20,6 +20,8 @@ const freshData = () => ({
   trend: { chart: "recovery", range: 30, data: {} },
   sport: { items: [], more: false, selected: null, loaded: false },
   family: null,
+  food: { day: null, cache: {}, meal: food.defaultMeal(), weightInfo: "" },
+  goal: null,
 });
 const state = { me: null, page: "today", gen: 0, ...freshData() };
 // 登录、退出、会话失效时调用：清空上一个人的全部数据，并让还没返回的请求作废
@@ -86,10 +88,20 @@ async function load() {
   }
   if (p === "trend") {
     const { chart, range, data } = state.trend, key = `${chart}:${range}`;
-    if (!["kcal", "weight"].includes(chart) && !data[key]) data[key] = await fresh(gen, api.trends(chart, range));
+    if (!data[key]) data[key] = await fresh(gen, api.trends(chart, range));
   }
   if (p === "sport" && !state.sport.loaded) await loadActivities(true);
   if (p === "me" && state.me.is_admin && !state.family) state.family = await fresh(gen, api.family());
+  if ((p === "me" || p === "food") && !state.goal) state.goal = await fresh(gen, api.goal());
+  if (p === "food") {
+    if (!state.baseDay) {
+      const t = await fresh(gen, api.today());
+      state.baseDay = t.day; state.todayCache[t.day] = t;
+    }
+    const d = state.food.day || state.baseDay;
+    state.food.day = d;
+    if (!state.food.cache[d]) state.food.cache[d] = await fresh(gen, api.food(d));
+  }
 }
 async function loadActivities(reset) {
   const gen = state.gen, s = state.sport, before = reset ? null : s.items.at(-1)?.start_utc;
@@ -112,7 +124,7 @@ function render() {
   const html = p === "today" ? (t ? today.render(state, t) : loading)
     : p === "sport" && !state.sport.loaded ? loading
     : p === "trend" ? trend.render(state, state.trend.data[`${state.trend.chart}:${state.trend.range}`])
-    : p === "food" ? food.render(state)
+    : p === "food" ? (state.food.cache[state.food.day] ? food.render(state, state.food.cache[state.food.day]) : loading)
     : p === "sport" ? sport.render(state)
     : me.render(state, state.family);
   $("#main").innerHTML = html;
@@ -132,6 +144,16 @@ function handle(e) {
   else showError(e);
 }
 
+// 饮食数据变化后：清掉受影响的缓存（饮食、今日热量环、热量和体重趋势）
+function foodChanged() {
+  state.food.cache = {}; state.todayCache = {};
+  for (const k of Object.keys(state.trend.data)) if (/^(kcal|weight):/.test(k)) delete state.trend.data[k];
+}
+async function foodAction(fn) {
+  try { await fn(); foodChanged(); await go("food"); }
+  catch (e) { if (e instanceof AuthError || e instanceof Stale) return handle(e); const el = $("#logErr"); if (el) el.textContent = e.message; else handle(e); }
+}
+
 async function saveSetting(changes) {
   try {
     state.me = await api.settings(changes);
@@ -142,7 +164,7 @@ async function saveSetting(changes) {
 }
 
 document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-page],[data-range],[data-chart],[data-act],[data-back],[data-jump],[data-goto-act],[data-more],[data-toggle],[data-logout],[data-retry],[data-day-back]");
+  const t = e.target.closest("[data-page],[data-range],[data-chart],[data-act],[data-back],[data-jump],[data-goto-act],[data-more],[data-toggle],[data-logout],[data-retry],[data-day-back],[data-meal],[data-add-item],[data-del-log],[data-incomplete],[data-goto-food]");
   if (!t || !state.me) return;
   try {
     if (t.dataset.page) { window.scrollTo(0, 0); return go(t.dataset.page); }
@@ -157,9 +179,43 @@ document.addEventListener("click", async (e) => {
     if (t.hasAttribute("data-logout")) { await api.logout(); resetAccountState(); state.me = null; return loginView(); }
     if (t.dataset.dayBack) { state.todayDay = shiftDay(state.baseDay, +t.dataset.dayBack); return go("today"); }
     if (t.hasAttribute("data-retry")) return go(state.page);
+    if (t.dataset.meal) { state.food.meal = t.dataset.meal; return render(); }
+    if (t.dataset.addItem) return foodAction(() => api.addLog({ day: state.food.day, meal: state.food.meal, food_item_id: +t.dataset.addItem }));
+    if (t.dataset.delLog) return foodAction(() => api.deleteLog(+t.dataset.delLog));
+    if (t.hasAttribute("data-incomplete")) {
+      const cur = state.food.cache[state.food.day];
+      return foodAction(() => api.setIncomplete(state.food.day, !cur.incomplete));
+    }
+    if (t.hasAttribute("data-goto-food")) return go("food");
   } catch (err) { handle(err); }
 });
+document.addEventListener("submit", (e) => {
+  if (!state.me) return;
+  if (e.target.id === "logForm") {
+    e.preventDefault();
+    const name = $("#logName").value.trim(), kcal = parseFloat($("#logKcal").value);
+    let servings = $("#logServings").value;
+    if (servings === "custom") servings = prompt("份数（0.1–10）", "1") ?? "1";
+    servings = parseFloat(servings);
+    if (!name || Number.isNaN(kcal)) { $("#logErr").textContent = "请填写食物名和卡路里"; return; }
+    if (!(servings >= 0.1 && servings <= 10)) { $("#logErr").textContent = "份数要在 0.1 到 10 之间"; return; }
+    foodAction(() => api.addLog({ day: state.food.day, meal: state.food.meal, name, kcal: kcal * servings, servings, save_as_item: $("#saveItem").checked }));
+  }
+  if (e.target.id === "weightForm") {
+    e.preventDefault();
+    const kg = parseFloat($("#weightKg").value);
+    if (!(kg >= 20 && kg <= 300)) { state.food.weightInfo = "请输入 20–300 之间的体重"; return render(); }
+    foodAction(async () => { await api.addWeight(kg); state.food.weightInfo = `已记录 ${kg} kg`; });
+  }
+});
 document.addEventListener("change", (e) => {
+  if (e.target.matches?.("[data-food-day]")) { state.food.day = e.target.value; return go("food"); }
+  if (e.target.matches?.("[data-goal]")) {
+    const target = parseFloat($("#goalTarget").value), rate = parseFloat($("#goalRate").value);
+    api.setGoal({ target_kg: Number.isNaN(target) ? null : target, weekly_rate_kg: rate })
+      .then((g) => { state.goal = g; foodChanged(); render(); }).catch(handle);
+    return;
+  }
   const k = e.target.dataset?.setting;
   if (!k || !state.me) return;
   const v = k === "base_sleep_hours" ? parseFloat(e.target.value) : e.target.value;
