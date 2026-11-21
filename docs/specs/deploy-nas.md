@@ -52,9 +52,7 @@ services:
 ## 首次部署与迁移步骤（写进 docs/deploy.md）
 1. 在 NAS 上创建数据目录，复制 docker-compose.yml
 2. 构建或导入镜像，`docker compose up -d`
-3. 迁移数据（二选一）：
-   - **直接复制**开发服务器上的 `data/garmin.db` 到数据目录（最快）
-   - 或复制 `data/raw/me/` 后在容器里运行 `garmin-recovery import-raw me /data/raw/me`
+3. 迁移数据：复制 `data/raw/me/` 到数据目录的 `raw/me/`，在容器里运行 `garmin-recovery import-raw me /data/raw/me`
 4. 在容器里为每个 Garmin 账号登录一次（本人输入密码）：`docker compose exec garmin-recovery garmin-recovery login <账号>`
 5. 创建网页用户：`docker compose exec garmin-recovery garmin-recovery user add <用户名> --account <账号> [--admin]`
 6. 家人的 Garmin 账号：`account add` → 她本人 `login` → `backfill <账号> --days 365`
@@ -64,9 +62,49 @@ services:
 - 每天同步后，用 SQLite 的在线备份 API 把数据库复制到 `/data/backups/garmin-YYYY-MM-DD.db`，保留最近 14 份
 - NAS 自身的快照或备份功能覆盖整个数据目录
 
+## 实现约定（2026-11-21，Lead 补充）
+- **一个进程**：新命令 `garmin-recovery run [--host 0.0.0.0] [--port 8000]`，在主线程运行 Web 服务，
+  在后台线程运行调度器。调度器捕获所有任务异常并记日志，不会退出；Web 服务退出时容器退出（由 Docker 重启）。
+  这样比两个进程加入口脚本更简单，满足"任一部分出问题容器能恢复"的要求
+- `garmin_recovery/scheduler.py`（纯逻辑可测试）：
+  - `next_run(now: datetime, times: Sequence[time], tz: str) -> datetime`：now 之后最近的一个本地时刻（严格晚于 now），返回带时区的 UTC 时间
+  - `run_forever(job, times, tz, *, now=..., sleep=..., max_runs=None) -> None`：循环"等到下一个时刻 → 执行 job"；
+    job 抛异常时记日志并继续；`max_runs` 供测试使用
+  - 同步时刻来自环境变量 `SYNC_TIMES`（默认 `09:00,21:00`），时区来自 `TZ`（默认 Asia/Shanghai）
+- 每次定时任务：`sync_all(store)` 依次同步所有账号（每个账号按自己的时区计算"今天"，认证失效时写 sync_log，与 CLI 的 sync 行为一致），
+  然后 `backup(db_path, backup_dir, today, keep=14)`
+- `garmin_recovery/backup.py`：`backup(db_path: Path, dest_dir: Path, today: date, keep: int = 14) -> Path`，
+  用 SQLite 在线备份 API 写 `garmin-YYYY-MM-DD.db`（同一天重复运行则覆盖），只保留按日期最新的 keep 份
+- token 目录：设置 `GARMIN_TOKEN_DIR` 时，账号默认 tokenstore 为 `$GARMIN_TOKEN_DIR/<账号名>`
+- `/api/health` 已在 web 中实现，Dockerfile 的 HEALTHCHECK 使用它
+- 镜像：`Dockerfile` 基于 `python:3.12-slim`，用 uv 按 uv.lock 安装（不装 dev 依赖），以非 root 用户 `app`（uid 1000）运行，
+  `VOLUME /data`，`EXPOSE 8000`，`CMD ["garmin-recovery", "run", "--host", "0.0.0.0", "--port", "8000"]`
+- GitHub Actions `.github/workflows/docker.yml`：pull_request 时运行测试并构建镜像（不推送）；push 到 main 时测试通过后构建并推送
+  `ghcr.io/timtingwei/garmin-recovery:latest` 和 `:sha-<7 位>`，平台 linux/amd64，使用 GITHUB_TOKEN（packages: write）
+
+## 规格缺口决议（2026-11-21，Tester 提出，Lead 决定）
+1. `scheduler.parse_times(text) -> list[time]` 解析 SYNC_TIMES（逗号分隔、允许空格、`9:00` 也可），非法值抛 ValueError；
+   `run` 命令读取 `SYNC_TIMES`（默认 `09:00,21:00`）和 `TZ`（默认 `Asia/Shanghai`）
+2. 定时任务 `scheduled_job(store, db_path, source_factory)`（放在 `garmin_recovery.scheduler`）：先 `sync_all`，然后**无论同步是否出错都备份**；
+   备份目录 = 数据库所在目录下的 `backups/`
+3. `sync_all(store, source_factory, *, now=None, sleep=time.sleep) -> dict[str, SyncResult]`（键为账号名）；
+   生产环境的 source_factory 为 `lambda acc: GarminSource(acc.region, tokenstore)`
+4. 仓库里不放 docker-compose.yml，compose 示例只在 docs/deploy.md 中
+5. 数据迁移统一用 `import-raw`（复制 data/raw/<账号>/ 后导入），不直接复制数据库文件
+6. next_run：times 为空或 now 不带时区时抛 ValueError
+7. 镜像私有、amd64、重建容器后数据还在，这些由 GitHub Actions 构建和用户在 NAS 上部署时验证
+
+## 审查修复第 1 轮（2026-11-21，Codex 审查 PR #16，Lead 决定）
+1. **[P1] 数据卷权限**：NAS 上用 File Station 建的目录属于 NAS 用户，容器内 uid 1000 无法写入，容器启动失败。
+   改为：镜像的入口脚本 `docker-entrypoint.sh` 以 root 启动，只做两件事——创建 `/data/tokens`、`/data/backups`，
+   把 `/data` 的所有者改为 app（uid 1000）——然后用 `setpriv` 降权为 app 再 `exec` 真正的命令。
+   程序本身仍以非 root 运行；用户在 NAS 上不需要额外设置权限。
+   Dockerfile 因此不再以 `USER app` 结尾（入口脚本需要 root 来修正权限）；以 app 身份运行由入口脚本保证。
+   如果容器本身就以非 root 启动（例如用户在 compose 里指定了 user），入口脚本直接执行命令，不做任何修改
+
 ## 验收标准
 - [ ] `docker buildx build --platform linux/amd64` 成功
-- [ ] 容器以非 root 用户运行
+- [ ] 应用进程以非 root 用户 app（uid 1000）运行（由入口脚本降权保证；入口脚本只在启动时短暂以 root 修正 /data 权限）
 - [ ] 容器启动后 /api/health 返回 200；Web 页面可以打开
 - [ ] 删除并重建容器后，数据库、token、用户都还在
 - [ ] 调度器在设定时间触发 sync（测试时注入假时钟，不真的等待）；一次同步失败不影响下一次

@@ -243,3 +243,33 @@ def serve(
 
     secure = os.getenv("WEB_COOKIE_SECURE", "0") == "1"
     uvicorn.run(create_app(_store(), cookie_secure=secure), host=host, port=port)
+
+
+@app.command()
+def run(
+    host: Annotated[str, typer.Option()] = "0.0.0.0",  # noqa: S104 - 容器内监听所有地址
+    port: Annotated[int, typer.Option()] = 8000,
+) -> None:
+    """容器入口：Web 服务 + 后台定时同步（SYNC_TIMES，默认 09:00,21:00；时区 TZ）和每日备份。"""
+    import os
+    import threading
+
+    import uvicorn
+
+    from garmin_recovery.ingest.garmin import GarminSource, default_tokenstore
+    from garmin_recovery.scheduler import DEFAULT_TIMES, parse_times, run_forever, scheduled_job
+    from garmin_recovery.web.app import create_app
+
+    times = parse_times(os.getenv("SYNC_TIMES", DEFAULT_TIMES))
+    tz = os.getenv("TZ", "Asia/Shanghai")
+    path = config.db_path()
+
+    def factory(acc: Account) -> GarminSource:
+        return GarminSource(acc.region, acc.tokenstore or default_tokenstore(acc.name))
+
+    def job() -> None:
+        scheduled_job(Store(path), path, factory)  # 后台线程用自己的连接
+
+    threading.Thread(target=run_forever, args=(job, times, tz), daemon=True, name="sync").start()
+    secure = os.getenv("WEB_COOKIE_SECURE", "0") == "1"
+    uvicorn.run(create_app(Store(path), cookie_secure=secure), host=host, port=port)

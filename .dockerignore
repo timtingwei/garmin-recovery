@@ -1,0 +1,17 @@
+# 镜像里不能有真实数据、凭据和开发文件
+data/
+.env
+.env.*
+.venv/
+.git/
+.garminconnect*
+tests/
+docs/
+scripts/
+.github/
+.claude/
+.githooks/
+**/__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/

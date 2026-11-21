@@ -1,0 +1,78 @@
+name: test-and-image
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/timtingwei/garmin-recovery
+  # CI 里命令行帮助不要带终端颜色代码（否则测试按纯文本匹配会失败）
+  NO_COLOR: "1"
+  TERM: dumb
+  _TYPER_FORCE_DISABLE_TERMINAL: "1"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.9"
+      - run: uv sync --frozen
+      - run: uv run ruff check . && uv run ruff format --check .
+      - run: uv run mypy
+      - run: uv run pytest -q -p no:cacheprovider
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=raw,value=latest
+            type=sha,prefix=sha-,format=short
+      - name: Build (and push on main)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          load: ${{ github.event_name == 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      # PR 上实际启动容器：数据目录属于 runner 用户（不是 uid 1000），模拟 NAS 上 File Station 建的目录
+      - name: Container smoke test
+        if: github.event_name == 'pull_request'
+        run: |
+          mkdir -p "$RUNNER_TEMP/data" && ls -ldn "$RUNNER_TEMP/data"
+          docker run -d --name smoke -p 8000:8000 -v "$RUNNER_TEMP/data:/data" ${{ env.IMAGE }}:latest
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/api/health; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8000/api/health
+          test -f "$RUNNER_TEMP/data/garmin.db" && test -d "$RUNNER_TEMP/data/tokens" && test -d "$RUNNER_TEMP/data/backups"
+          docker exec smoke sh -c 'ps -o user= -p 1 || cat /proc/1/status | grep -i uid'
+          test "$(docker exec smoke sh -c 'stat -c %u /proc/1')" = "1000"
+          docker logs smoke
+          docker rm -f smoke

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import getpass
+import os
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -22,6 +23,11 @@ from garmin_recovery.ingest.source import AuthExpired, RateLimited
 
 
 def default_tokenstore(account_name: str) -> str:
+    """token 存放目录：设置 GARMIN_TOKEN_DIR 时为 $GARMIN_TOKEN_DIR/<账号名>（容器里放在数据卷），
+    否则为 ~/.garminconnect-<账号名>。"""
+    token_dir = os.getenv("GARMIN_TOKEN_DIR")
+    if token_dir:
+        return str(Path(token_dir).expanduser() / account_name)
     return str(Path(f"~/.garminconnect-{account_name}").expanduser())
 
 
