@@ -214,6 +214,7 @@ async function syncNow() {
   // 当前在其他页面时由 clearDataCaches 重新加载（Codex PR 24/26）；"我的"页只刷新同步区域，保留正在填写的表单
   clearDataCaches();
   renderSyncArea();
+  scheduleSyncRefresh();  // 冷却到期时让按钮恢复可点（Codex PR 26）
 }
 
 // 数据有变化（同步、补拉、绑定）：清空健康数据缓存，下次打开页面时重新加载
