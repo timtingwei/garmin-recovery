@@ -65,7 +65,7 @@ jobs:
         with:
           context: .
           platforms: linux/amd64
-          # 阿里云个人版不支持 OCI 构建证明清单（application/vnd.oci.empty.v1+json），推送会被拒绝
+          # ADR-008：阿里云个人版不支持 OCI 构建证明清单，关闭 provenance 和 sbom
           provenance: false
           sbom: false
           push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
