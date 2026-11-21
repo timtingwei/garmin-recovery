@@ -123,6 +123,11 @@ garmin-recovery serve [--host 127.0.0.1] [--port 8000]
 5. **[P2] cookie 续期**：每个通过认证的 /api/* 响应都重新下发 session cookie（Max-Age 30 天，属性与登录时相同）；
    logout 的响应仍然删除 cookie
 
+### 最终验收发现（Tester，Lead 决定）
+6. `/api/health` 不需要登录，只返回 `{"status": "ok"}`，供 Docker 健康检查使用（补进规格）
+7. 前端插入 innerHTML 的所有外部字符串（包括 Garmin 返回的运动类型、错误信息）必须先转义
+8. 登录限流的内存记录定期清理过期条目
+
 ## 验收标准
 - [ ] 用户管理：`user add` 创建的用户能登录；密码以 argon2 哈希存储，数据库里没有明文
 - [ ] 登录：成功设置 HttpOnly + SameSite=Lax 的 cookie；配置 WEB_COOKIE_SECURE=1 时带 Secure
