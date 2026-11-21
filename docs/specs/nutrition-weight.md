@@ -74,7 +74,9 @@ def ema(values: Sequence[float | None], alpha: float = 0.25) -> list[float | Non
 def calibration(intakes: Sequence[float | None], burns: Sequence[float | None],
                 trend_kg: Sequence[float | None], complete: Sequence[bool],
                 min_days: int = 14) -> tuple[float, str | None]          # (k, 未启用原因)
-    # 四个序列按天对齐（最近 28 天，最后一项是今天之前的最后一天）；函数内部找最长连续完整区间
+    # intakes、burns、complete 是最近 28 天（按天对齐，最后一项是今天之前的最后一天）；
+    # trend_kg 比它们多一项，共 29 项：trend_kg[0] 是窗口开始前一天的趋势值，trend_kg[i+1] 对应第 i 天。
+    # 函数内部找最长连续完整区间；区间开始前一天的趋势值为 None 时不启用校准（原因 calibration_no_trend）
 def suggested_intake(avg_burn: float, k: float, weekly_rate_kg: float, sex: str | None) -> tuple[int, bool]
     # (建议摄入, 是否触发了安全下限)
 
@@ -110,6 +112,8 @@ def weight_series(store, account_id, start, end) -> list[WeightPoint]   # 每天
 - [ ] 校准：最长连续完整区间 < 14 天时 k = 1 并返回原因；k 限制在 0.80–1.20
 - [ ] 校准：摄入、消耗、体重变化来自同一段连续区间。数值用例：真实日均消耗 2500、Garmin 消耗 2500、
       每天摄入 2000、体重按 500/7700 kg/天下降，28 天中第 8–14 天漏记 → 使用第 15–28 天（14 天）的区间，k = 1.00 ± 0.02
+- [ ] 校准：28 天全部完整时，区间从窗口第一天开始，体重变化使用 trend_kg[0]（窗口前一天）作为起点，同样的数据 k = 1.00 ± 0.02；
+      trend_kg 长度不是 intakes 长度 + 1 时抛 ValueError
 - [ ] 建议摄入：低于安全下限时返回下限，并标记触发了下限；女 1200、男 1500
 - [ ] 热量环：摄入 ≤ 建议时为绿色状态，> 建议时为红色状态（API 返回 status 字段）
 - [ ] ingest 的 rebuild、范围删除不会改动 food_log、food_item、food_day、manual_weigh_in
