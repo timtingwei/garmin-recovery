@@ -18,6 +18,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 IMAGE = "ghcr.io/timtingwei/garmin-recovery"
+ALIYUN_HOST = "crpi-3sy2r1sh2xx12tuw.cn-hangzhou.personal.cr.aliyuncs.com"
+ALIYUN_IMAGE = f"{ALIYUN_HOST}/timtingwei/garmin-recovery"
 CMD = ["garmin-recovery", "run", "--host", "0.0.0.0", "--port", "8000"]  # noqa: S104
 
 
@@ -347,6 +349,75 @@ def test_workflow_permissions(wf: dict[str, Any]) -> None:
     assert "GITHUB_TOKEN" in read(".github/workflows/docker.yml")
 
 
+def _with(step: dict[str, Any]) -> dict[str, Any]:
+    w = step.get("with") or {}
+    assert isinstance(w, dict)
+    return w
+
+
+def _squash(s: object) -> str:
+    return re.sub(r"\s+", "", str(s))
+
+
+def test_workflow_logs_in_to_aliyun_only_on_main_with_vars(wf: dict[str, Any]) -> None:
+    """ADR-007：设置了 vars.ALIYUN_REGISTRY 时，push 到 main 才登录阿里云。"""
+    logins = [
+        (job, step)
+        for _, job, step in _steps(wf)
+        if "docker/login-action" in str(step.get("uses", ""))
+        and "vars.ALIYUN_REGISTRY" in str(_with(step).get("registry", ""))
+    ]
+    assert logins, "缺少登录阿里云（registry: vars.ALIYUN_REGISTRY）的步骤"
+    for job, step in logins:
+        cond = _squash(f"{step.get('if', '')} {job.get('if', '')}")
+        assert "github.event_name=='push'" in cond, cond
+        assert "github.ref=='refs/heads/main'" in cond, cond
+        assert re.search(r"vars\.ALIYUN_REGISTRY!=''", cond), cond
+        w = _with(step)
+        assert _squash(w.get("username")) == "${{secrets.ALIYUN_REGISTRY_USERNAME}}"
+        assert _squash(w.get("password")) == "${{secrets.ALIYUN_REGISTRY_PASSWORD}}"
+
+
+def test_workflow_metadata_includes_aliyun_and_ghcr_images(wf: dict[str, Any]) -> None:
+    metas = [s for _, _, s in _steps(wf) if "docker/metadata-action" in str(s.get("uses", ""))]
+    assert metas, "要用 docker/metadata-action 生成标签"
+    images = " ".join(str(_with(s).get("images", "")) for s in metas)
+    env_image = str((wf.get("env") or {}).get("IMAGE", ""))
+    assert IMAGE in images or ("env.IMAGE" in images and env_image == IMAGE), "ghcr 镜像要保留"
+    lines = [ln.strip() for ln in images.splitlines()]
+    aliyun = [
+        ln
+        for ln in lines
+        if re.search(
+            r"\$\{\{\s*vars\.ALIYUN_REGISTRY\s*\}\}/\$\{\{\s*vars\.ALIYUN_NAMESPACE\s*\}\}"
+            r"/garmin-recovery\b",
+            ln,
+        )
+    ]
+    assert aliyun, f"images 要包含 vars.ALIYUN_REGISTRY/vars.ALIYUN_NAMESPACE 的镜像：{images}"
+    for ln in aliyun:
+        m = re.search(r",\s*enable=(.+)$", ln)
+        assert m, f"阿里云镜像要带 enable= 条件：{ln}"
+        assert "vars.ALIYUN_REGISTRY" in m.group(1), ln
+
+
+def test_workflow_has_no_plaintext_secrets(wf: dict[str, Any]) -> None:
+    """密码、令牌只能通过 secrets 引用，不能明文写在 workflow 里。"""
+    for _, _, step in _steps(wf):
+        for key, value in _with(step).items():
+            if re.search(r"(password|token|secret)", str(key), flags=re.I):
+                assert re.fullmatch(r"\$\{\{\s*secrets\.[A-Za-z0-9_]+\s*\}\}", str(value)), (
+                    f"{step.get('name') or step.get('uses')}: {key} 必须引用 secrets"
+                )
+    text = read(".github/workflows/docker.yml")
+    for line in text.splitlines():
+        code = line.split("#", 1)[0]
+        if re.search(r"(password|passwd|token)\s*[:=]", code, flags=re.I):
+            assert "secrets." in code, f"疑似明文凭据：{line.strip()}"
+        assert not re.search(r"docker\s+login\b[^\n]*\s(-p|--password)\s", code), line
+    assert "ALIYUN_REGISTRY_PASSWORD" in text
+
+
 # ================================================================ deploy.md / docker-compose
 
 
@@ -364,7 +435,8 @@ def test_compose_examples_consistent() -> None:
     assert blocks, "docs/deploy.md 里要有 docker-compose 示例"
     for data in blocks:
         svc = data["services"]["garmin-recovery"]
-        assert svc["image"] == f"{IMAGE}:latest"
+        # 规格「镜像来源变更」（ADR-007）：compose 示例从阿里云拉取
+        assert svc["image"] == f"{ALIYUN_IMAGE}:latest"
         assert [str(p) for p in svc["ports"]] == ["8787:8000"]
         assert svc["volumes"] == ["/share/Container/garmin-recovery:/data"]
         env = svc["environment"]
@@ -380,3 +452,20 @@ def test_deploy_doc_mentions_address_and_backups() -> None:
     assert "http://192.168.88.252:8787" in text
     assert "backups" in text
     assert "14" in text
+
+
+def test_deploy_doc_keeps_ghcr_as_fallback() -> None:
+    """规格「镜像来源变更」：ghcr.io 作为备选写在文档里。"""
+    text = read("docs/deploy.md")
+    assert ALIYUN_IMAGE in text
+    assert IMAGE in text, "要保留 ghcr 镜像名作为备选"
+    assert "备选" in text
+
+
+def test_deploy_doc_registry_url_is_public_https() -> None:
+    text = read("docs/deploy.md")
+    assert f"https://{ALIYUN_HOST}" in text, "Registry 网址要以 https:// 开头"
+    hosts = re.findall(r"crpi-[a-z0-9]+[\w.-]*aliyuncs\.com", text)
+    assert hosts, "文档里要有阿里云 Registry 地址"
+    for host in hosts:
+        assert "-vpc" not in host, f"要用公网地址，不要用专有网络地址：{host}"
