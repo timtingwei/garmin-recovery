@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import logging
+import os
+import sys
+from collections.abc import Callable, Mapping
 from datetime import date
 from pathlib import Path
 from typing import Annotated
@@ -58,8 +61,29 @@ def _report(name: str, r: SyncResult) -> bool:
     return r.error is None
 
 
+def maybe_drop_root(
+    argv: list[str],
+    *,
+    geteuid: Callable[[], int] | None = None,
+    environ: Mapping[str, str] | None = None,
+    execvp: Callable[[str, list[str]], object] | None = None,
+) -> None:
+    """容器里以 root 运行命令时（Container Station 的终端默认是 root），
+    切换为 GARMIN_RUN_AS 指定的用户
+    再执行同一条命令，避免 token 和数据库文件属于 root、之后定时同步（以 app 运行）读不了。
+    没有设置 GARMIN_RUN_AS（开发环境）或已经不是 root 时什么都不做。"""
+    env = os.environ if environ is None else environ
+    user = env.get("GARMIN_RUN_AS", "").strip()
+    if not user or (geteuid or os.geteuid)() != 0:
+        return
+    (execvp or os.execvp)(
+        "setpriv", ["setpriv", f"--reuid={user}", f"--regid={user}", "--init-groups", *argv]
+    )
+
+
 @app.callback()
 def main(verbose: Annotated[bool, typer.Option("--verbose", "-v")] = False) -> None:
+    maybe_drop_root(sys.argv)
     logging.basicConfig(
         level=logging.INFO if verbose else logging.WARNING,
         format="%(asctime)s %(levelname)s %(message)s",
