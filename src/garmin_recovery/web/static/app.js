@@ -1,4 +1,5 @@
 import { AuthError, api } from "./api.js";
+import { esc } from "./util.js";
 import * as food from "./pages/food.js";
 import * as me from "./pages/me.js";
 import * as sport from "./pages/sport.js";
@@ -14,12 +15,20 @@ const ICONS = {
   me: '<circle cx="12" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M4 21c1-4 4.5-6 8-6s7 2 8 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
 };
 const PAGES = [["today", "今日"], ["trend", "趋势"], ["food", "饮食"], ["sport", "运动"], ["me", "我的"]];
-const state = {
-  me: null, page: "today",
-  today: null, trend: { chart: "recovery", range: 30, data: {} },
+const freshData = () => ({
+  todayCache: {}, todayDay: null, baseDay: null,
+  trend: { chart: "recovery", range: 30, data: {} },
   sport: { items: [], more: false, selected: null, loaded: false },
   family: null,
-};
+});
+const state = { me: null, page: "today", gen: 0, ...freshData() };
+// 登录、退出、会话失效时调用：清空上一个人的全部数据，并让还没返回的请求作废
+function resetAccountState() {
+  Object.assign(state, freshData());
+  state.gen += 1;
+}
+class Stale extends Error {}
+const fresh = async (gen, promise) => { const v = await promise; if (gen !== state.gen) throw new Stale(); return v; };
 const wide = () => matchMedia("(min-width: 900px)").matches;
 
 function applyStyle() {
@@ -37,7 +46,7 @@ function nav() {
   $("#who").textContent = state.me.settings.display_name;
 }
 function showError(e) {
-  $("#main").innerHTML = `<div class="empty">加载失败：${e.message || e}<br><button class="more" data-retry>重试</button></div>`;
+  $("#main").innerHTML = `<div class="empty">加载失败：${esc(e.message || e)}<br><button class="more" data-retry>重试</button></div>`;
 }
 
 function loginView(msg = "") {
@@ -54,8 +63,10 @@ function loginView(msg = "") {
   $("#loginForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
-      state.me = await api.login($("#username").value.trim(), $("#password").value);
-      state.page = location.hash.slice(1) || state.me.settings.default_page;
+      const me = await api.login($("#username").value.trim(), $("#password").value);
+      resetAccountState();
+      state.me = me;
+      state.page = me.settings.default_page;  // 刚登录：打开这个人自己的默认页，不沿用上一个人地址栏里的页面
       start();
     } catch (err) {
       $("#loginErr").textContent = err.status === 401 ? "用户名或密码错误（连续输错 5 次会锁定 15 分钟）" : "登录失败：" + err.message;
@@ -64,28 +75,41 @@ function loginView(msg = "") {
 }
 
 async function load() {
-  const p = state.page;
-  if (p === "today" && !state.today) state.today = await api.today();
+  const p = state.page, gen = state.gen;
+  if (p === "today") {
+    if (!state.baseDay) {
+      const t = await fresh(gen, api.today());
+      state.baseDay = t.day; state.todayCache[t.day] = t;
+      if (!state.todayDay) state.todayDay = t.day;
+    }
+    if (!state.todayCache[state.todayDay]) state.todayCache[state.todayDay] = await fresh(gen, api.today(state.todayDay));
+  }
   if (p === "trend") {
     const { chart, range, data } = state.trend, key = `${chart}:${range}`;
-    if (!["kcal", "weight"].includes(chart) && !data[key]) data[key] = await api.trends(chart, range);
+    if (!["kcal", "weight"].includes(chart) && !data[key]) data[key] = await fresh(gen, api.trends(chart, range));
   }
   if (p === "sport" && !state.sport.loaded) await loadActivities(true);
-  if (p === "me" && state.me.is_admin && !state.family) state.family = await api.family();
+  if (p === "me" && state.me.is_admin && !state.family) state.family = await fresh(gen, api.family());
 }
 async function loadActivities(reset) {
-  const s = state.sport, before = reset ? null : s.items.at(-1)?.start_utc;
-  const { items } = await api.activities(before, 30);
+  const gen = state.gen, s = state.sport, before = reset ? null : s.items.at(-1)?.start_utc;
+  const { items } = await fresh(gen, api.activities(before, 30));
   s.items = reset ? items : s.items.concat(items);
   s.more = items.length === 30; s.loaded = true;
-  if (reset && wide() && items.length && !s.selected) s.selected = await api.activity(items[0].id);
+  if (reset && wide() && items.length && !s.selected) s.selected = await fresh(gen, api.activity(items[0].id));
+}
+// 今日页的日期：0 = 今天，1 = 昨日，2 = 前日（按账号时区，以服务器返回的"今天"为准）
+function shiftDay(iso, back) {
+  const d = new Date(iso + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() - back);
+  return d.toISOString().slice(0, 10);
 }
 
 function render() {
   nav();
   const p = state.page;
   const loading = '<div class="loading">加载中…</div>';
-  const html = p === "today" ? (state.today ? today.render(state, state.today) : loading)
+  const t = state.todayCache[state.todayDay];
+  const html = p === "today" ? (t ? today.render(state, t) : loading)
     : p === "sport" && !state.sport.loaded ? loading
     : p === "trend" ? trend.render(state, state.trend.data[`${state.trend.chart}:${state.trend.range}`])
     : p === "food" ? food.render(state)
@@ -95,6 +119,7 @@ function render() {
 }
 
 async function go(page) {
+  tipEl().hidden = true;
   if (!PAGES.some(([k]) => k === page)) page = state.me.settings.default_page;
   state.page = page;
   try { history.replaceState(null, "", "#" + page); } catch (_) {}
@@ -102,7 +127,8 @@ async function go(page) {
   try { await load(); render(); } catch (e) { handle(e); }
 }
 function handle(e) {
-  if (e instanceof AuthError) { state.me = null; loginView("登录已过期，请重新登录"); }
+  if (e instanceof Stale) return;  // 换了用户，丢弃旧请求的结果
+  if (e instanceof AuthError) { resetAccountState(); state.me = null; loginView("登录已过期，请重新登录"); }
   else showError(e);
 }
 
@@ -110,13 +136,13 @@ async function saveSetting(changes) {
   try {
     state.me = await api.settings(changes);
     applyStyle();
-    if ("base_sleep_hours" in changes) { state.today = null; state.trend.data = {}; }
+    if ("base_sleep_hours" in changes) { state.todayCache = {}; state.trend.data = {}; }
     render();
   } catch (e) { handle(e); }
 }
 
 document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-page],[data-range],[data-chart],[data-act],[data-back],[data-jump],[data-goto-act],[data-more],[data-toggle],[data-logout],[data-retry]");
+  const t = e.target.closest("[data-page],[data-range],[data-chart],[data-act],[data-back],[data-jump],[data-goto-act],[data-more],[data-toggle],[data-logout],[data-retry],[data-day-back]");
   if (!t || !state.me) return;
   try {
     if (t.dataset.page) { window.scrollTo(0, 0); return go(t.dataset.page); }
@@ -128,7 +154,8 @@ document.addEventListener("click", async (e) => {
     if (t.hasAttribute("data-back")) { state.sport.selected = null; return render(); }
     if (t.hasAttribute("data-more")) { await loadActivities(false); return render(); }
     if (t.dataset.toggle) return saveSetting({ [t.dataset.toggle]: !state.me.settings[t.dataset.toggle] });
-    if (t.hasAttribute("data-logout")) { await api.logout(); state.me = null; return loginView(); }
+    if (t.hasAttribute("data-logout")) { await api.logout(); resetAccountState(); state.me = null; return loginView(); }
+    if (t.dataset.dayBack) { state.todayDay = shiftDay(state.baseDay, +t.dataset.dayBack); return go("today"); }
     if (t.hasAttribute("data-retry")) return go(state.page);
   } catch (err) { handle(err); }
 });
@@ -140,6 +167,26 @@ document.addEventListener("change", (e) => {
 });
 window.addEventListener("hashchange", () => { if (state.me) { const h = location.hash.slice(1); if (h !== state.page && PAGES.some(([k]) => k === h)) go(h); } });
 matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => state.me && render());
+
+// 图表提示：鼠标悬停显示；手机上点按显示，点别处隐藏
+const tipEl = () => $("#tip");
+function showTip(target, x, y) {
+  const el = tipEl(); el.textContent = target.dataset.tip; el.hidden = false;
+  const w = el.offsetWidth / 2 + 8;
+  el.style.left = Math.min(window.innerWidth - w, Math.max(w, x)) + "px";
+  el.style.top = Math.max(40, y) + "px";
+}
+document.addEventListener("pointermove", (e) => {
+  if (e.pointerType !== "mouse") return;
+  const t = e.target.closest?.("[data-tip]");
+  if (t) showTip(t, e.clientX, e.clientY); else tipEl().hidden = true;
+});
+document.addEventListener("pointerdown", (e) => {
+  if (e.pointerType === "mouse") return;
+  const t = e.target.closest?.("[data-tip]");
+  if (t) showTip(t, e.clientX, e.clientY); else tipEl().hidden = true;
+});
+window.addEventListener("scroll", () => { tipEl().hidden = true; }, { passive: true });
 
 function start() { applyStyle(); go(state.page); }
 

@@ -28,7 +28,8 @@ export const TYPE = {
 };
 export const typeName = (t) => {
   const key = (t || "").replace(/_v\d+$/, "");  // tennis_v2 → tennis
-  return TYPE[t] || TYPE[key] || [key || "运动", (key || "运")[0].toUpperCase()];
+  // 不认识的类型来自 Garmin 原始数据：转义后再返回（调用方会直接插入 innerHTML）
+  return TYPE[t] || TYPE[key] || [esc(key || "运动"), esc((key || "运")[0].toUpperCase())];
 };
 export const localTime = (utc) => {
   const d = new Date(utc);

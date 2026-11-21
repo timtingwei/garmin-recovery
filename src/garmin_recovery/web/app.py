@@ -80,7 +80,18 @@ def create_app(
                 return JSONResponse({"detail": "not_authenticated"}, status_code=401)
             request.state.user = user
             request.state.token = token
+            response = await call_next(request)
+            # 滑动过期：每次通过认证的访问都给浏览器续期 cookie（logout 自己删除 cookie，不续期）
+            if path != "/api/logout" and token:
+                set_session_cookie(response, token)
+            return response
         return await call_next(request)
+
+    def set_session_cookie(resp: Response, token: str) -> None:
+        resp.set_cookie(
+            COOKIE, token, max_age=int(SESSION_TTL.total_seconds()), path="/",
+            httponly=True, samesite="lax", secure=cookie_secure,
+        )  # fmt: skip
 
     def current(request: Request) -> User:
         user: User = request.state.user
@@ -123,10 +134,7 @@ def create_app(
         limiter.succeed(body.username)
         token = users.create_session(user.id, clock())
         resp = JSONResponse(me_json(user))
-        resp.set_cookie(
-            COOKIE, token, max_age=int(SESSION_TTL.total_seconds()), path="/",
-            httponly=True, samesite="lax", secure=cookie_secure,
-        )  # fmt: skip
+        set_session_cookie(resp, token)
         return resp
 
     @app.post("/api/logout")
@@ -144,7 +152,10 @@ def create_app(
     @app.patch("/api/me/settings")
     async def patch_settings(request: Request, body: SettingsPatch) -> dict[str, Any]:
         user = current(request)
-        users.update_settings(user.id, body.model_dump(exclude_unset=True))
+        changes = body.model_dump(exclude_unset=True)
+        if any(v is None for v in changes.values()):  # 显式传 null：拒绝，不修改任何设置
+            raise HTTPException(422, "settings cannot be null")
+        users.update_settings(user.id, changes)
         updated = users.get(user.id)
         assert updated is not None
         return me_json(updated)

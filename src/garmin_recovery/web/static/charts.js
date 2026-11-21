@@ -5,6 +5,13 @@ const md = (iso) => { const [, m, d] = iso.split("-"); return `${+m}/${+d}`; };
 const xAt = (i, n) => P.l + (W - P.l - P.r) * ((i + 0.5) / n);
 const yAt = (v, min, max) => P.t + (H - P.t - P.b) * (1 - (v - min) / (max - min));
 const svg = (inner) => `<svg viewBox="0 0 ${W} ${H}" role="img">${inner}</svg>`;
+const attr = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+// 每天一列透明的感应区，悬停或点按显示提示（折线图不必精确指到点上）
+function hits(points, tip) {
+  const n = points.length, cw = (W - P.l - P.r) / n;
+  return points.map((p, i) => `<rect class="hit" x="${P.l + cw * i}" y="${P.t}" width="${cw}" height="${H - P.t - P.b}" fill="transparent" data-tip="${attr(`${md(p.day)}　${p.value == null ? "无数据" : tip(p.value, p)}`)}"/>`).join("");
+}
+const defaultTip = (v) => String(Math.round(v * 10) / 10);
 
 function axis(min, max, ticks, fmt = (v) => v) {
   return ticks.map((v) => {
@@ -31,7 +38,7 @@ export function ticksFor(min, max, n = 4) {
   const step = Math.max(1, Math.round((max - min) / n));
   const out = []; for (let v = min; v <= max; v += step) out.push(v); return out;
 }
-export function bars(points, min, max, ticks, color, fmt) {
+export function bars(points, min, max, ticks, color, fmt, tip = defaultTip) {
   const n = points.length, bw = Math.max(2, (W - P.l - P.r) / n * 0.62);
   let s = axis(min, max, ticks, fmt);
   points.forEach((p, i) => {
@@ -40,9 +47,9 @@ export function bars(points, min, max, ticks, color, fmt) {
     const c = typeof color === "function" ? color(p.value) : color;
     s += `<rect x="${xAt(i, n) - bw / 2}" y="${y}" width="${bw}" height="${yAt(min, min, max) - y}" rx="${Math.min(3, bw / 2)}" fill="${c}"/>`;
   });
-  return svg(s + xLabels(points));
+  return svg(s + xLabels(points) + hits(points, tip));
 }
-export function line(points, min, max, ticks, band) {
+export function line(points, min, max, ticks, band, tip = defaultTip) {
   const n = points.length;
   let s = axis(min, max, ticks);
   if (band) {
@@ -58,5 +65,5 @@ export function line(points, min, max, ticks, band) {
   points.forEach((p, i) => {
     if (p.value != null) s += `<circle cx="${xAt(i, n)}" cy="${yAt(p.value, min, max)}" r="${n > 40 ? 1.8 : 3}" fill="${css("--accent")}"/>`;
   });
-  return svg(s + xLabels(points));
+  return svg(s + xLabels(points) + hits(points, tip));
 }

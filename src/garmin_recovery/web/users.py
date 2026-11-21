@@ -186,8 +186,17 @@ class LoginLimiter:
         until = self.locked_until.get(username)
         return until is not None and self.now() < until
 
+    def _prune(self, now: datetime) -> None:
+        """清理已经过期的失败记录和锁定（防止随机用户名让内存无限增长）。"""
+        self.failures = {
+            u: ts for u, ts in self.failures.items() if ts and now - ts[-1] < LOCK_WINDOW
+        }
+        self.locked_until = {u: t for u, t in self.locked_until.items() if t > now}
+
     def fail(self, username: str) -> None:
         now = self.now()
+        if len(self.failures) + len(self.locked_until) > 1000:
+            self._prune(now)
         recent = [t for t in self.failures.get(username, []) if now - t < LOCK_WINDOW]
         recent.append(now)
         if len(recent) >= LOCK_AFTER:

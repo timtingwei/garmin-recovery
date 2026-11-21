@@ -37,7 +37,11 @@ export function render(state, t) {
   const sleepTimes = t.sleep_start_utc ? `入睡 ${localTime(t.sleep_start_utc).hm} · 起床 ${localTime(t.sleep_end_utc).hm}` : "";
 
   return `
-  <div class="page-head"><h1>今日</h1><span class="sub">${t.day}</span></div>
+  <div class="page-head"><h1>${t.day === state.baseDay ? "今日" : t.day.slice(5).replace("-", "月") + "日"}</h1>
+    <div class="seg" role="group" aria-label="选择日期">${[[2, "前日"], [1, "昨日"], [0, "今天"]].map(([b, name]) => {
+      const d = new Date(state.baseDay + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() - b);
+      return `<button data-day-back="${b}" aria-pressed="${d.toISOString().slice(0, 10) === t.day}">${name}</button>`;
+    }).join("")}</div></div>
   <section class="card rings" aria-label="今日概览" style="grid-template-columns:repeat(${rings.length},minmax(0,1fr))">${rings.join("")}</section>
   <div class="grid today">
     <section class="card" id="d-rec">
