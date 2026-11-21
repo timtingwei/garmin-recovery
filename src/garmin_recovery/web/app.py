@@ -159,6 +159,13 @@ def create_app(
         )
         body: dict[str, Any] = _jsonable(summary)
         body["energy"] = None  # 热量环在 nutrition-weight PR 中提供
+        # 当天的原始值（详情卡片显示用）
+        hrv = store.query(user.account_id, "daily_hrv", start=day, end=day)
+        stats = store.query(user.account_id, "daily_stats", start=day, end=day)
+        sleep = store.query(user.account_id, "daily_sleep", start=day, end=day)
+        body["hrv"] = hrv[0]["last_night_avg"] if hrv else None
+        body["resting_hr"] = stats[0]["resting_hr"] if stats else None
+        body["resp"] = sleep[0]["avg_resp"] if sleep else None
         return body
 
     @app.get("/api/trends")
