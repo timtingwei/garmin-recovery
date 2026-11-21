@@ -20,7 +20,7 @@ const freshData = () => ({
   trend: { chart: "recovery", range: 30, data: {} },
   sport: { items: [], more: false, selected: null, loaded: false },
   family: null,
-  food: { day: null, cache: {}, meal: food.defaultMeal(), weightInfo: "", editing: null, editMeal: null },
+  food: { day: null, cache: {}, meal: food.defaultMeal(), weightInfo: "", editing: null, editMeal: null, editDraft: null },
   goal: null,
 });
 const state = { me: null, page: "today", gen: 0, ...freshData() };
@@ -193,8 +193,13 @@ document.addEventListener("click", async (e) => {
       if (servings == null) return;
       return foodAction(() => api.addLog({ day: state.food.day, meal: state.food.meal, food_item_id: +t.dataset.addItem, servings }));
     }
-    if (t.dataset.editLog) { state.food.editing = +t.dataset.editLog; state.food.editMeal = null; return render(); }
-    if (t.dataset.editMeal) { state.food.editMeal = t.dataset.editMeal; return render(); }
+    if (t.dataset.editLog) { state.food.editing = +t.dataset.editLog; state.food.editMeal = null; state.food.editDraft = null; return render(); }
+    if (t.dataset.editMeal) {
+      // 切换餐别会重新渲染编辑框：先保存已经改过的份数和卡路里（Codex PR 17）
+      state.food.editDraft = { servings: $("#editServings")?.value, kcal: $("#editKcal")?.value };
+      state.food.editMeal = t.dataset.editMeal;
+      return render();
+    }
     if (t.hasAttribute("data-cancel-edit")) { state.food.editing = null; return render(); }
     if (t.dataset.saveLog) {
       const id = +t.dataset.saveLog, body = { servings: parseFloat($("#editServings").value) };
