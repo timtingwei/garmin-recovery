@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from garmin_recovery.ingest import parse
 from garmin_recovery.ingest.source import DAILY_KINDS
@@ -86,6 +87,20 @@ PK_COLS: dict[str, tuple[str, ...]] = {
 
 def _now() -> str:
     return datetime.now(UTC).strftime(parse.UTC_FMT)
+
+
+RANGE_KINDS = {"activities", "weigh_ins"}
+
+
+def _range_bounds(kind: str, key: str) -> tuple[date, date] | None:
+    """范围型原始数据的 key 是 "<开始日期>_<结束日期>"，返回 (开始, 结束)。"""
+    if kind not in RANGE_KINDS:
+        return None
+    try:
+        s, e = key.split("_", 1)
+        return date.fromisoformat(s), date.fromisoformat(e)
+    except ValueError:
+        return None
 
 
 def _sql_value(v: Any) -> Any:
@@ -198,7 +213,36 @@ class Store:
         if row is not None:
             self.delete_rows(account_id, rows_from_raw(kind, key, json.loads(row["json"]), tz))
         self.save_raw(account_id, kind, key, payload)
+        self._apply_parsed(account_id, kind, key, payload, tz)
+
+    def _apply_parsed(self, account_id: int, kind: str, key: str, payload: Any, tz: str) -> None:
+        """写入一条原始数据解析出的行。按日期范围拉取的数据（activities、weigh_ins）
+        是该范围的权威版本：先删除本账号在 [s, e]（账号本地日期）内的已有记录。
+        在线同步和 rebuild 都走这里，保证两条路径结果一致。"""
+        bounds = _range_bounds(kind, key)
+        if bounds is not None:
+            self._delete_range(account_id, kind, bounds[0], bounds[1], tz)
         self.upsert(account_id, rows_from_raw(kind, key, payload, tz))
+
+    def _delete_range(self, account_id: int, kind: str, start: date, end: date, tz: str) -> None:
+        with self.db:
+            if kind == "activities":
+                self.db.execute(
+                    "DELETE FROM activity WHERE account_id = ? AND day >= ? AND day <= ?",
+                    (account_id, start.isoformat(), end.isoformat()),
+                )
+            elif kind == "weigh_ins":
+                zone = ZoneInfo(tz)
+                rows = self.db.execute(
+                    "SELECT ts_utc FROM weigh_in WHERE account_id = ?", (account_id,)
+                ).fetchall()
+                for r in rows:
+                    ts = datetime.fromisoformat(r["ts_utc"].replace("Z", "+00:00"))
+                    if start <= ts.astimezone(zone).date() <= end:
+                        self.db.execute(
+                            "DELETE FROM weigh_in WHERE account_id = ? AND ts_utc = ?",
+                            (account_id, r["ts_utc"]),
+                        )
 
     def iter_raw(self, account_id: int) -> Iterator[tuple[str, str, Any]]:
         """按抓取先后返回原始数据（rebuild 依赖这个顺序：后抓取的胜出）。"""
@@ -290,13 +334,12 @@ class Store:
             )
 
     def rebuild(self, account_id: int) -> None:
-        """清空该账号的结构化表，再从 raw_payload 重建。"""
+        """清空该账号的结构化表，再按抓取先后逐条重放 raw_payload（规则与在线同步相同）。"""
         acc = self.get_account_by_id(account_id)
         tz = acc.timezone if acc else "UTC"
-        rows: list[parse.Row] = []
-        for kind, key, payload in self.iter_raw(account_id):
-            rows.extend(rows_from_raw(kind, key, payload, tz))
+        raws = list(self.iter_raw(account_id))
         with self.db:
             for table in DATA_TABLES:
                 self.db.execute(f"DELETE FROM {table} WHERE account_id = ?", (account_id,))  # noqa: S608
-        self.upsert(account_id, rows)
+        for kind, key, payload in raws:
+            self._apply_parsed(account_id, kind, key, payload, tz)

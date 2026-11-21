@@ -219,6 +219,8 @@ def import_raw_dir(store, account_id, path: Path) -> int       # 返回导入的
 2. **rebuild 使用同一套规则**：清空结构化表后，按 fetched_at 升序逐条重放原始数据，每条都套用第 1 条规则。
    这样任意顺序的同步、补拉之后，在线结果与 rebuild 结果一致
 3. activity_hr_zone 不受影响（沿用第 1 轮第 5 条的决定）
+4. （Tester 提出的缺口，Lead 决定）返回结果中落在 [s, e] 之外的记录照常写入，不丢数据；
+   范围按账号本地日期判断，与真实 Garmin 接口按本地日期筛选运动的行为一致
 
 ## 验收标准
 - [ ] 解析：给定 fixture JSON，正确解析出上表所有字段；字段缺失时存 NULL，不报错
