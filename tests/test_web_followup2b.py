@@ -453,7 +453,7 @@ def test_get_garmin_unbound(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     assert GARMIN_KEYS <= set(body)
     assert body["bound"] is False
     assert body["display_name"] is None
-    assert not body["devices"]
+    assert body["devices"] == []  # 决议 6
     assert body["bound_at"] is None
     assert body["region"] == "cn"
     assert body["timezone"] == SH
@@ -629,7 +629,7 @@ def test_mfa_flow_success(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     body = r.json()
     assert body["status"] == "mfa_required"
     login_id = body["login_id"]
-    assert isinstance(login_id, str) and len(login_id) >= 16
+    assert isinstance(login_id, str) and len(login_id) >= 32  # 决议 9：token_urlsafe(24)
     assert token_text(env.ts_a) is None  # 还没完成登录
     assert env.acc(env.a).bound_at is None
 
@@ -1045,6 +1045,21 @@ def test_test_connection_auth_expired(tmp_path: Path, monkeypatch: pytest.Monkey
     assert r.status_code == 200, r.text
     assert r.json()["ok"] is False
     assert r.json()["reason"] == "auth_expired"
+    # 决议 3：写一条 sync_log（error = auth_expired），GET /api/garmin 反映出来
+    logs = Store(env.db_path).query(env.a, "sync_log")
+    assert [x["error"] for x in logs] == ["auth_expired"]
+    assert Store(env.db_path).query(env.b, "sync_log") == []
+    assert c.get("/api/garmin").json()["auth_expired"] is True
+
+
+def test_test_connection_ok_writes_no_sync_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = BEnv(tmp_path, monkeypatch)
+    c = env.alice()
+    bind(env, c)
+    assert c.post("/api/garmin/test").json()["ok"] is True
+    assert Store(env.db_path).query(env.a, "sync_log") == []
 
 
 # ================================================================ 补拉
@@ -1108,8 +1123,13 @@ def test_backfill_running_visible_via_api(tmp_path: Path, monkeypatch: pytest.Mo
     bind(env, c)
     assert c.post("/api/garmin/backfill", json={"days": 90}).status_code == 202
     body = c.get("/api/garmin/backfill").json()
-    assert body["running"] is True  # 202 之后立即可查（任务还没开始执行）
+    # 决议 10：202 之后立即可查（任务还没开始执行）
+    assert body["running"] is True
+    assert body["total_days"] == 90
+    assert body["done_days"] == 0
+    assert body["started_at"] is not None
     assert body["finished_at"] is None
+    assert body["error"] is None
     ex.run_all()
     body = c.get("/api/garmin/backfill").json()
     assert body["running"] is False
@@ -1347,8 +1367,16 @@ def test_add_member_then_login_unbound(tmp_path: Path, monkeypatch: pytest.Monke
     env = BEnv(tmp_path, monkeypatch)
     n_accounts = len(env.store.list_accounts())
     r = env.alice().post("/api/family/members", json=_carol())
-    assert r.status_code in (200, 201), r.text
+    assert r.status_code == 201, r.text
     assert CAROL_PW not in r.text
+    # 决议 4
+    assert r.json() == {
+        "username": "carol",
+        "display_name": "Carol",
+        "is_admin": False,
+        "bound": False,
+        "region": "cn",
+    }
     assert len(Store(env.db_path).list_accounts()) == n_accounts + 1
 
     c = env.login("carol", CAROL_PW)
@@ -1369,7 +1397,7 @@ def test_add_member_then_login_unbound(tmp_path: Path, monkeypatch: pytest.Monke
 
 def test_new_member_can_bind_own_garmin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     env = BEnv(tmp_path, monkeypatch)
-    assert env.alice().post("/api/family/members", json=_carol()).status_code in (200, 201)
+    assert env.alice().post("/api/family/members", json=_carol()).status_code == 201
     c = env.login("carol", CAROL_PW)
     env.garmin.user_id = "3333"
     r = garmin_login(c)
@@ -1385,7 +1413,7 @@ def test_new_member_can_bind_own_garmin(tmp_path: Path, monkeypatch: pytest.Monk
 def test_add_member_duplicate_username_409(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     env = BEnv(tmp_path, monkeypatch)
     c = env.alice()
-    assert c.post("/api/family/members", json=_carol()).status_code in (200, 201)
+    assert c.post("/api/family/members", json=_carol()).status_code == 201
     n_accounts = len(Store(env.db_path).list_accounts())
     for name in ("carol", "bob", "alice"):
         r = c.post("/api/family/members", json=_carol(username=name, display_name="X"))
@@ -1416,7 +1444,7 @@ def test_add_member_valid_usernames(
 ) -> None:
     env = BEnv(tmp_path, monkeypatch)
     r = env.alice().post("/api/family/members", json=_carol(username=username))
-    assert r.status_code in (200, 201), r.text
+    assert r.status_code == 201, r.text
     env.login(username, CAROL_PW)
 
 
@@ -1434,7 +1462,7 @@ def test_add_member_password_too_short_422(
 def test_add_member_password_exactly_8_ok(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     env = BEnv(tmp_path, monkeypatch)
     r = env.alice().post("/api/family/members", json=_carol(password=EIGHT_PW))
-    assert r.status_code in (200, 201), r.text
+    assert r.status_code == 201, r.text
     env.login("carol", EIGHT_PW)
 
 
@@ -1454,8 +1482,13 @@ def test_add_member_valid_display_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, display_name: str
 ) -> None:
     env = BEnv(tmp_path, monkeypatch)
-    r = env.alice().post("/api/family/members", json=_carol(display_name=display_name))
-    assert r.status_code in (200, 201), r.text
+    c = env.alice()
+    r = c.post("/api/family/members", json=_carol(display_name=display_name))
+    assert r.status_code == 201, r.text
+    # 决议 12：保存去掉首尾空格后的值
+    assert r.json()["display_name"] == display_name.strip()
+    members = {m["username"]: m for m in c.get("/api/family/members").json()}
+    assert members["carol"]["display_name"] == display_name.strip()
 
 
 def test_userstore_add_member_creates_unbound_account(
@@ -1692,7 +1725,13 @@ def test_family_status_and_members_show_garmin_nickname_not_internal_name(
         text = c.get(path).text
         assert NAME_B not in text
         assert NAME_A not in text
-    assert NICK in c.get("/api/family/status").text
+    # 决议 7：/api/family/status 每项新增 garmin_display_name 和 bound
+    status = c.get("/api/family/status").json()
+    by_name = {m["display_name"]: m for m in status}
+    assert by_name["Bob"]["garmin_display_name"] == NICK
+    assert by_name["Bob"]["bound"] is True
+    assert by_name["Alice"]["garmin_display_name"] is None
+    assert by_name["Alice"]["bound"] is False
 
 
 # ================================================================ 终端
@@ -1799,3 +1838,133 @@ def test_cli_make_garmin_login_returns_real_client() -> None:
     assert isinstance(client, gl().GarminConnectLogin)
     for name in ("login", "resume", "identity"):
         assert callable(getattr(client, name))
+
+
+# ================================================================ 规格缺口决议（2026-11-22）
+
+
+def test_run_scheduled_skips_unbound_accounts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """决议 1：定时同步跳过未绑定账号（不同步、不写 sync_log）。"""
+    env = BEnv(tmp_path, monkeypatch)
+    bind(env, env.alice())
+    results = env.mgr.run_scheduled()
+    assert env.factory.accounts == [NAME_A]
+    assert len(Store(env.db_path).query(env.a, "sync_log")) == 1
+    assert Store(env.db_path).query(env.b, "sync_log") == []
+    r = results.get(NAME_B)
+    assert r is None or (r.days_ok == 0 and r.days_failed == 0)
+    assert env.mgr.status(env.b)["last"] is None
+
+
+def test_garmin_user_in_use_by_other_account_409(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """决议 2：Garmin 用户已绑定到别的账号 → 409 garmin_user_in_use，临时 token 丢弃。"""
+    env = BEnv(tmp_path, monkeypatch)
+    bind(env, env.alice())  # 9001 → alice
+    a_token = token_text(env.ts_a)
+    env.garmin.write_token(env.ts_b)  # bob 原有的 token
+    b_token = token_text(env.ts_b)
+    r = garmin_login(env.bob())  # 同一个 Garmin 用户 9001
+    assert r.status_code == 409
+    assert detail(r) == "garmin_user_in_use"
+    assert token_text(env.ts_b) == b_token
+    assert token_text(env.ts_a) == a_token
+    assert env.acc(env.b).garmin_user_id is None
+    assert env.acc(env.b).bound_at is None
+    assert env.acc(env.a).garmin_user_id == "9001"
+    assert env.pending_dirs() == []
+
+
+def test_garmin_user_in_use_checked_before_own_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """决议 2：在判定顺序第 2 步之前判断——即使 bob 已有数据、raw profile 也是 9001。"""
+    env = BEnv(tmp_path, monkeypatch)
+    bind(env, env.alice())
+    env.add_data(env.b, profile_id=9001)
+    r = garmin_login(env.bob())
+    assert r.status_code == 409
+    assert detail(r) == "garmin_user_in_use"
+    assert env.acc(env.b).garmin_user_id is None
+
+
+def test_garmin_user_in_use_via_mfa(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = BEnv(tmp_path, monkeypatch)
+    bind(env, env.alice())
+    env.garmin.mfa = True
+    cb = env.bob()
+    login_id = garmin_login(cb).json()["login_id"]
+    r = cb.post("/api/garmin/mfa", json={"login_id": login_id, "code": MFA_CODE})
+    assert r.status_code == 409
+    assert detail(r) == "garmin_user_in_use"
+    assert token_text(env.ts_b) is None
+    assert env.acc(env.b).bound_at is None
+    assert env.pending_dirs() == []
+
+
+def test_add_member_validation_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """决议 8：非管理员 403 → 用户名 422 → 密码 422 → 显示名称 422 → 用户名重复 409。"""
+    env = BEnv(tmp_path, monkeypatch)
+    bad_all = {"display_name": "", "username": "Bad!", "password": "short"}
+    r = env.bob().post("/api/family/members", json=bad_all)
+    assert r.status_code == 403
+    c = env.alice()
+    r = c.post("/api/family/members", json=bad_all)
+    assert (r.status_code, detail(r)) == (422, "invalid_username")
+    r = c.post("/api/family/members", json=dict(bad_all, username="bob"))
+    assert (r.status_code, detail(r)) == (422, "password_too_short")
+    r = c.post("/api/family/members", json=dict(bad_all, username="bob", password=CAROL_PW))
+    assert (r.status_code, detail(r)) == (422, "invalid_display_name")
+    r = c.post("/api/family/members", json=_carol(username="bob"))
+    assert (r.status_code, detail(r)) == (409, "username_taken")
+
+
+def test_change_password_validation_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """决议 8：已锁定 429 → 当前密码错 401 → 新密码太短 422。"""
+    env = BEnv(tmp_path, monkeypatch)
+    c = env.alice()
+    r = change_pw(c, "not-the-password", "short")
+    assert (r.status_code, detail(r)) == (401, "invalid_credentials")
+    for _ in range(4):
+        change_pw(c, "not-the-password", NEW_PW)
+    r = change_pw(c, PW_ALICE, "short")
+    assert (r.status_code, detail(r)) == (429, "rate_limited")
+
+
+def test_region_locked_does_not_count_toward_rate_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """决议 8：region_locked（422）在限流之前判断，不计入限流。"""
+    env = BEnv(tmp_path, monkeypatch)
+    env.add_data(env.a, profile_id=9001)
+    c = env.alice()
+    for _ in range(5):
+        r = garmin_login(c, region="global")
+        assert (r.status_code, detail(r)) == (422, "region_locked")
+    assert env.garmin.calls == []
+    for _ in range(3):
+        assert garmin_login(c).status_code == 200
+    r = garmin_login(c)
+    assert (r.status_code, detail(r)) == (429, "rate_limited")
+    # 限流期间 region_locked 仍然优先
+    r = garmin_login(c, region="global")
+    assert (r.status_code, detail(r)) == (422, "region_locked")
+
+
+def test_backfill_validation_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """决议 8：invalid_days 422 → not_bound 409 → sync_running 409。"""
+    ex = Deferred()
+    env = BEnv(tmp_path, monkeypatch, executor=ex)
+    c = env.alice()
+    r = c.post("/api/garmin/backfill", json={"days": 7})  # 未绑定 + days 非法
+    assert (r.status_code, detail(r)) == (422, "invalid_days")
+    bind(env, c)
+    assert c.post("/api/garmin/backfill", json={"days": 30}).status_code == 202
+    r = c.post("/api/garmin/backfill", json={"days": 7})  # 补拉中 + days 非法
+    assert (r.status_code, detail(r)) == (422, "invalid_days")
+    r = c.post("/api/garmin/backfill", json={"days": 30})
+    assert (r.status_code, detail(r)) == (409, "sync_running")
+    ex.run_all()
