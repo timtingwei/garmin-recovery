@@ -40,7 +40,6 @@
 - `next_at`：按 `SYNC_TIMES` 和 `TZ` 计算的下一次定时同步时间（UTC ISO 字符串）
 - 手动同步使用与定时同步相同的逻辑（`sync_all` 里单个账号的那部分：按账号时区算"今天"、认证失效写 sync_log）
 - 认证失效时 `last.error = "auth_expired"`，前端提示"需要重新登录 Garmin"（PR B 提供重新登录入口；PR A 中提示用终端 `login`）
-- 测试注入：`create_app(..., sync_source_factory=None, sync_times=None, sync_tz=None)`，未提供时使用生产默认值
 
 **前端**（"我的 → Garmin 账号"卡片）
 ```
@@ -78,10 +77,19 @@
 - `import_raw_dir(store, account_id, path, *, progress: Callable[[int, int], None] | None = None, batch: int = 200) -> int`：
   progress(已导入数, 总数) 至少在每批结束和全部完成时调用；结果与原来逐个导入完全一致
 
+### PR A 规格缺口决议（2026-11-21，Tester 提出，Lead 决定）
+1. SyncManager 增加 `sleep: Callable[[float], None] = time.sleep` 参数，传给 sync_account（测试注入，不真的等待）
+2. `next_at` 按同步计划的时区（`TZ`）计算，`timezone` 字段即该时区（已更正验收标准）
+3. 冷却从手动同步**开始**时起算 600 秒（已更正验收标准）
+4. 同时满足"同步中"和"冷却中"时，返回 "running"（409）
+5. 只保留 `sync_manager` 一种注入方式（已删除 `sync_source_factory` 等写法）
+6. source_factory 抛出认证以外的异常时：记日志（只记异常类型）、写 sync_log（error = `source_error`）、释放锁，不向外抛
+7. 定时任务跳过正在同步的账号时，记一条 warning 日志：`sync skipped: account <内部名> busy`
+
 ### PR A 验收标准
 - [ ] 手机宽度 + 模拟 `safe-area-inset-top: 47px` 时，今日页日期切换按钮的顶部位于 47px 以下（Playwright 冒烟测试，不进 CI）
-- [ ] GET /api/sync：字段齐全；`next_at` 在当天还有时刻时为当天、否则为次日（按账号所在 TZ）；只返回本人账号的 last
-- [ ] POST /api/sync：首次 202；同步进行中 409；手动同步完成后 10 分钟内 429，10 分钟后可再次同步；冷却只针对手动同步
+- [ ] GET /api/sync：字段齐全；`next_at` 在当天还有时刻时为当天、否则为次日（按同步计划的时区 `TZ`，与调度器一致）；只返回本人账号的 last
+- [ ] POST /api/sync：首次 202；同步进行中 409；手动同步**开始**后 10 分钟内 429，10 分钟后可再次同步；冷却只针对手动同步
 - [ ] 手动同步与定时同步互斥：持锁期间定时任务跳过该账号，不会同时运行
 - [ ] 手动同步只同步本人账号；未登录 401
 - [ ] 手动同步遇到认证失效：写 sync_log（error = auth_expired），GET /api/sync 反映出来
