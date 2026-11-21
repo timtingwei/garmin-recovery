@@ -228,6 +228,10 @@ def import_raw_dir(store, account_id, path: Path) -> int       # 返回导入的
    （例如运动日期被修正到另一个范围）。第 1 轮第 1 条的撤销规则只用于每日数据和 activity_hr_zones
 2. **import_raw_dir 按抓取先后导入**：按文件修改时间（mtime）升序导入，mtime 相同时按路径排序；
    导入后的结果必须与按同样先后顺序在线同步的结果一致
+3. （Tester 提出的缺口，Lead 决定）目录里所有 .json（包括 meta/ 和 activity_hr_zones/）统一按 mtime 排序；
+   mtime 相同时按完整相对路径 `<kind>/<key>.json` 排序。已知限制：mtime 的精度取决于文件系统，
+   写入时间极近的两个文件可能顺序相同，此时按路径决定，不一定等于真实的抓取顺序
+4. 公开接口补充：`Store.apply_raw(account_id, kind, key, payload) -> None`：保存一条原始数据并按上述规则更新结构化表
 
 ## 验收标准
 - [ ] 解析：给定 fixture JSON，正确解析出上表所有字段；字段缺失时存 NULL，不报错

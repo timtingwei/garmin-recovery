@@ -210,7 +210,8 @@ class Store:
             "SELECT json FROM raw_payload WHERE account_id = ? AND kind = ? AND key = ?",
             (account_id, kind, key),
         ).fetchone()
-        if row is not None:
+        # 范围型数据不按旧主键撤销（会误删已移出范围的记录），由 _apply_parsed 按范围删除
+        if row is not None and kind not in RANGE_KINDS:
             self.delete_rows(account_id, rows_from_raw(kind, key, json.loads(row["json"]), tz))
         self.save_raw(account_id, kind, key, payload)
         self._apply_parsed(account_id, kind, key, payload, tz)

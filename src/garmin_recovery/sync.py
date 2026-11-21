@@ -202,7 +202,11 @@ def backfill_account(
 def import_raw_dir(store: Store, account_id: int, path: Path) -> int:
     """导入 scripts/backfill_raw.py 保存的目录（<kind>/<key>.json，meta/profile.json 等）。"""
     n = 0
-    for f in sorted(Path(path).glob("*/*.json")):
+    root = Path(path)
+    files = sorted(
+        root.glob("*/*.json"), key=lambda f: (f.stat().st_mtime_ns, f.relative_to(root).as_posix())
+    )
+    for f in files:  # 按抓取先后（mtime）导入，mtime 相同时按相对路径
         kind, key = f.parent.name, f.stem
         if kind == "meta":
             kind, key = key, "latest"
