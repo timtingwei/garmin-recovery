@@ -7,9 +7,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
-HRR_THRESHOLD = 0.20
+HRR_THRESHOLD = 0.40  # ADR-006
 MAX_GAP_MIN = 5.0
-TRIMP_REF = 1500.0
+TRIMP_REF = 1900.0  # ADR-006
 MAX_STRAIN = 21.0
 COEF = {"male": (0.64, 1.92), "female": (0.86, 1.67)}
 
@@ -45,7 +45,7 @@ def max_hr(
 
 
 def strain_score(trimp: float) -> float:
-    """负荷 = min(21, round(21 · ln(1 + TRIMP) / ln(1 + 1500), 1))。"""
+    """负荷 = min(21, round(21 · ln(1 + TRIMP) / ln(1 + 1900), 1))（基准见 ADR-006）。"""
     return min(MAX_STRAIN, round(MAX_STRAIN * math.log1p(trimp) / math.log1p(TRIMP_REF), 1))
 
 
@@ -61,9 +61,9 @@ def strain(
     公式：
         HRr  = clamp((心率 − 静息心率) / (最大心率 − 静息心率), 0, 1)
         Δt_i = 到当天下一个采样点的分钟数，上限 5；最后一个点 Δt = 0
-        TRIMP = Σ Δt_i · HRr_i · a · e^(b·HRr_i)，只累加 HRr_i ≥ 0.20 的点
+        TRIMP = Σ Δt_i · HRr_i · a · e^(b·HRr_i)，只累加 HRr_i ≥ 0.40 的点（ADR-006）
                 男（或未知）a=0.64 b=1.92；女 a=0.86 b=1.67
-        负荷  = min(21, round(21 · ln(1+TRIMP) / ln(1+1500), 1))
+        负荷  = min(21, round(21 · ln(1+TRIMP) / ln(1+1900), 1))
     拆分：落在运动 [开始, 开始+时长) 内的点计入该运动（重叠时归属开始最早的运动），
         运动贡献 = 负荷 × 运动TRIMP / 总TRIMP（保留 1 位小数），日常 = 负荷 − Σ 运动贡献；
         总 TRIMP 为 0 时全部为 0。
