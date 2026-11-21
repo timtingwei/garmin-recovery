@@ -13,8 +13,8 @@ function calendar(points, days) {
     const d = +p.day.slice(8);
     if (p.value) {
       const m = Math.round(p.value / 60), op = 0.45 + Math.min(1, m / 90) * 0.55;
-      cells += `<div class="cell on" style="background:color-mix(in srgb, var(--accent) ${Math.round(op * 100)}%, var(--surface-2))" title="${p.day} ${m} 分钟 ${p.kcal} kcal"><span class="d">${d}</span><span class="t">${m}′</span><span class="c">${p.kcal}</span></div>`;
-    } else cells += `<div class="cell"><span class="d">${d}</span></div>`;
+      cells += `<div class="cell on" style="background:color-mix(in srgb, var(--accent) ${Math.round(op * 100)}%, var(--surface-2))" data-tip="${p.day.slice(5).replace("-", "/")}　${m} 分钟 · ${p.kcal} kcal"><span class="d">${d}</span><span class="t">${m}′</span><span class="c">${p.kcal}</span></div>`;
+    } else cells += `<div class="cell" data-tip="${p.day.slice(5).replace("-", "/")}　没有运动"><span class="d">${d}</span></div>`;
   });
   const dense = days > 30;
   return `<div class="cal-head">${WK.map((w) => `<span>${w}</span>`).join("")}</div><div class="cal ${dense ? "dense" : ""}">${cells}</div>
@@ -32,18 +32,18 @@ export function render(state, data) {
   } else {
     const p = data.points, s = data.summary;
     switch (chart) {
-      case "recovery": title = "每日恢复分"; body = bars(p, 0, 100, [0, 33, 67, 100], zoneColor);
+      case "recovery": title = "每日恢复分"; body = bars(p, 0, 100, [0, 33, 67, 100], zoneColor, undefined, (v) => `恢复 ${v}%`);
         stats = [["平均恢复", s.avg == null ? "—" : Math.round(s.avg) + "%"], ["绿色天数", s.green_days + " 天"], ["红色天数", s.red_days + " 天"]]; break;
       case "hrv": { title = "夜间 HRV（ms）与个人基线"; const [lo, hi] = niceRange(p.map((x) => x.value).concat(s.baseline_range || []));
-        body = line(p, lo, hi, ticksFor(lo, hi), s.baseline_range);
+        body = line(p, lo, hi, ticksFor(lo, hi), s.baseline_range, (v) => `HRV ${Math.round(v)} ms`);
         stats = [["平均", f1(s.avg) + " ms"], ["基线范围", s.baseline_range ? `${Math.round(s.baseline_range[0])}–${Math.round(s.baseline_range[1])} ms` : "建立中"], ["低于基线", `${s.below_baseline_days} / ${s.judged_days} 天`]]; break; }
       case "rhr": { title = "静息心率（bpm）"; const [lo, hi] = niceRange(p.map((x) => x.value));
-        body = line(p, lo, hi, ticksFor(lo, hi));
+        body = line(p, lo, hi, ticksFor(lo, hi), null, (v) => `静息心率 ${v} bpm`);
         stats = [["平均", f1(s.avg) + " bpm"], ["最低", (s.min ?? "—") + " bpm"], ["最高", (s.max ?? "—") + " bpm"]]; break; }
       case "sleep": { const base = state.me.settings.base_sleep_hours; title = "睡眠时长（小时）";
-        body = bars(p, 0, 10, [0, 4, 6, 8, 10], (v) => css(v >= 7 ? "--accent" : "--warn"), (v) => v + "h");
+        body = bars(p, 0, 10, [0, 4, 6, 8, 10], (v) => css(v >= 7 ? "--accent" : "--warn"), (v) => v + "h", (v) => `睡眠 ${hm(v)}`);
         stats = [["平均", hm(s.avg)], ["不足 7 小时", s.short_days + " 天"], [`累计睡眠债（按 ${base}h）`, hm(s.sleep_debt_hours)]]; break; }
-      case "strain": title = "每日负荷（0–21）"; body = bars(p, 0, 21, [0, 7, 14, 21], css("--strain"));
+      case "strain": title = "每日负荷（0–21）"; body = bars(p, 0, 21, [0, 7, 14, 21], css("--strain"), undefined, (v) => `负荷 ${v}`);
         stats = [["平均负荷", f1(s.avg)], ["高负荷（≥14）", s.high_days + " 天"], ["最高", f1(s.max)]]; break;
       case "activity_days": title = "运动日历：每格显示时长和消耗"; body = calendar(p, range);
         stats = [["运动天数", `${s.active_days} / ${range} 天`], ["总时长", hm(s.total_duration_s / 3600)], ["总消耗", s.total_kcal.toLocaleString() + " kcal"], ["每周平均", f1(s.avg_active_days_per_week) + " 天"]]; break;

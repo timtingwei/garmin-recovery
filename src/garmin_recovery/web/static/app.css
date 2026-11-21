@@ -195,3 +195,9 @@ html, body { margin: 0 }
 .more { display: block; width: 100%; margin-top: 8px; border: 1px solid var(--line); background: var(--surface); border-radius: 10px; padding: 10px; cursor: pointer; font: inherit; color: var(--fg) }
 .logout { border: 1px solid var(--bad); color: var(--bad); background: none; border-radius: 10px; padding: 6px 12px; cursor: pointer; font: inherit }
 button.toggle { border: 0; cursor: pointer; padding: 0 }
+
+/* 图表提示 */
+.tip { position: fixed; z-index: 20; pointer-events: none; background: var(--fg); color: var(--bg); font-size: 13px; padding: 5px 9px; border-radius: 8px; white-space: nowrap; transform: translate(-50%, calc(-100% - 10px)); box-shadow: 0 2px 8px rgb(0 0 0 / .2) }
+.chart svg .hit { cursor: pointer }
+.chart svg .hit:hover { fill: color-mix(in srgb, var(--fg) 6%, transparent) }
+.cell[data-tip] { cursor: pointer }
