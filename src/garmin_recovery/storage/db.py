@@ -146,9 +146,7 @@ class Store:
         return None if row is None else self._account(row)
 
     def get_account_by_id(self, account_id: int) -> Account | None:
-        row = self.db.execute(
-            "SELECT * FROM garmin_account WHERE id = ?", (account_id,)
-        ).fetchone()
+        row = self.db.execute("SELECT * FROM garmin_account WHERE id = ?", (account_id,)).fetchone()
         return None if row is None else self._account(row)
 
     def list_accounts(self) -> list[Account]:

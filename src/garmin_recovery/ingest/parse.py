@@ -104,9 +104,7 @@ class ProfileRow:
     updated_at: str
 
 
-Row = (
-    HrvRow | SleepRow | StatsRow | HrSample | ActivityRow | HrZoneRow | WeighInRow | ProfileRow
-)
+Row = HrvRow | SleepRow | StatsRow | HrSample | ActivityRow | HrZoneRow | WeighInRow | ProfileRow
 
 
 # ---------------------------------------------------------------- 工具

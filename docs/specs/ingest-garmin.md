@@ -189,7 +189,7 @@ def import_raw_dir(store, account_id, path: Path) -> int       # 返回导入的
 4. `sync_account` / `backfill_account` 每次运行都写一行 sync_log（成功、失败、auth_expired 都写）
 5. 补拉范围是 `today-(N-1)` 到 `today`；已有 raw 的旧日期跳过，最近 3 天（today、today-1、today-2）总是重拉；
    某一天任何每日数据（营养除外）抛出 RateLimited/AuthExpired 以外的异常，这一天算失败；`days_ok + days_failed` = 请求的天数
-6. **营养接口报错或为空不算失败**（营养是可选数据），只是不写 raw
+6. **营养接口报错或为空不算失败**（营养是可选数据）。报错时不写 raw；返回空时照常保存 raw（避免补拉时反复请求）
 7. 数据库为空时 `sync_account` 拉取最近 7 天
 8. 非每日数据的 raw 命名：kind=`profile`/`devices` key=`latest`；kind=`activities`/`weigh_ins` key=`<开始日期>_<结束日期>`；
    kind=`activity_hr_zones` key=运动 ID。`import_raw_dir` 返回导入的 .json 文件数（不含日志）

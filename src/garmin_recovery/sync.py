@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 
 from garmin_recovery.ingest.source import DAILY_KINDS, AuthExpired, DataSource, RateLimited
 from garmin_recovery.storage.db import Store, rows_from_raw
@@ -29,7 +29,6 @@ RECENT_DAYS = 3  # today、today-1、today-2 总是重拉（Garmin 会补数据�
 EMPTY_DB_DAYS = 7
 OPTIONAL_KINDS = {"nutrition"}
 
-T = TypeVar("T")
 Sleep = Callable[[float], None]
 
 
@@ -58,7 +57,7 @@ class _Runner:
         acc = store.get_account_by_id(account_id)
         self.tz = acc.timezone if acc else "UTC"
 
-    def call(self, label: str, fn: Callable[..., T], *args: Any) -> T:
+    def call[T](self, label: str, fn: Callable[..., T], *args: Any) -> T:
         """带最小间隔和 429 退避的调用。只在日志里记录 label 和异常类型。"""
         attempt = 0
         while True:
@@ -130,8 +129,10 @@ class _Runner:
             )
             for a in acts if isinstance(acts, list) else []:
                 aid = str(a.get("activityId")) if isinstance(a, dict) else None
-                if aid and aid != "None" and not self.store.has_raw(
-                    self.account_id, "activity_hr_zones", aid
+                if (
+                    aid
+                    and aid != "None"
+                    and not self.store.has_raw(self.account_id, "activity_hr_zones", aid)
                 ):
                     self.optional(
                         f"zones {aid}",
