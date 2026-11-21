@@ -1,15 +1,19 @@
 ---
-description: 按已审核的规格实现功能（测试先行）
-argument-hint: <spec 文件路径>
+description: (Implementer) 实现功能直到测试通过，然后请求 Codex 审查
+argument-hint: <Issue号>
 ---
-按规格 $ARGUMENTS 实现功能。
+你是 Implementer，先读 docs/roles/implementer.md。处理 Issue #$ARGUMENTS：
 
-步骤：
-1. 读规格、AGENTS.md、docs/architecture.md。如果规格状态不是"已审核"，先停下来问我
-2. 如果当前在 main 分支，先切出 feat/<name> 分支
-3. 把规格拆成小任务，每个任务：
-   a. 用 test-writer 子代理按验收标准写测试，运行确认失败
-   b. 写实现，直到测试通过
-   c. 运行 AGENTS.md 里的测试、lint、类型检查命令，全部通过
-   d. commit（一个任务一个 commit，信息写清楚）
-4. 全部完成后，在规格里勾选验收标准，并汇报：完成了什么、跳过了什么、还有什么风险
+1. gh issue view $ARGUMENTS，确认标签是 stage:impl 或 stage:review；不是就停下来
+2. 读规格、AGENTS.md、docs/architecture.md；切到对应分支并 git pull
+3. 如果标签是 stage:impl：
+   a. 运行测试，确认 Tester 写的测试存在且当前失败
+   b. 把实现拆成小步，每步让一部分测试通过，跑测试、lint、类型检查，commit。只能改 src/ 和 pyproject.toml
+   c. 全部通过后推送，gh pr ready，在 PR 评论 "@codex review"
+   d. gh issue edit $ARGUMENTS --remove-label stage:impl --add-label stage:review
+4. 如果标签是 stage:review（处理审查意见）：
+   a. gh pr view --comments 读取 Codex 的意见，逐条判断是否认同并在 PR 里说明理由
+   b. 修复认同的问题；涉及测试的问题 @ Tester，不要自己改 tests/
+   c. 推送后再评论 "@codex review"，直到没有重要问题
+   d. gh issue edit $ARGUMENTS --remove-label stage:review --add-label stage:verify
+5. 汇报：做了什么、没做什么、还有什么风险

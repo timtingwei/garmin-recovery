@@ -19,10 +19,20 @@
 - 类型检查: uv run mypy src
 
 ## 工作流程
+4 个 Agent 分机协作：Lead（电脑 A）、Implementer（电脑 B）、Tester（电脑 C）、Reviewer（Codex）。
+**开始工作前先确认自己的角色，并阅读 docs/workflow.md 和 docs/roles/<角色>.md。**
 1. 新功能先在 docs/specs/ 写规格（模板 docs/specs/_template.md），人审核后再开发
-2. 先写测试（确认失败）→ 再写实现 → 测试通过 → 小步 commit
+2. Tester 先写测试（确认失败）→ Implementer 写实现直到通过 → Codex 审查 → Tester 验收 → Lead 冒烟测试
 3. 每个功能一个分支 feat/<name>，通过 PR 合并到 main，不直接推 main
-4. PR 由 Codex 交叉审查（评论 `@codex review` 或在另一台机器本地审查）
+4. 目录归属：Implementer 不改 tests/，Tester 不改 src/
+5. 进度用 GitHub Issue 的 stage:* 标签表示，不是自己的阶段不要往分支推送
+
+## 审查准则（Codex 审查 PR 时遵循）
+- 对照 PR 描述里链接的规格文件，逐条检查验收标准是否真的被实现和测试覆盖
+- 优先级：正确性 bug > 健康数据或凭据泄露 > 多账号数据串号（查询缺少 account_id）> 违反架构约束 > 其他
+- 特别检查：时区（只能用 *GMT 字段）、缺失数据被当成 0、重复同步产生重复行、限流和重试逻辑
+- 只报告确定的问题，说明触发条件和后果；风格类意见最多 3 条
+- 不要直接修改功能分支，意见写在 PR 评论里
 
 ## 架构约束
 - 分层：ingest（数据获取）→ storage（持久化）→ metrics（指标计算）→ report（展示）

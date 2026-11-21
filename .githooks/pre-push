@@ -1,0 +1,13 @@
+#!/bin/sh
+# 禁止直接推送到 main：所有改动必须走功能分支 + PR（见 docs/workflow.md）。
+# 启用方式（每台电脑 clone 后运行一次）：git config core.hooksPath .githooks
+# 紧急情况下确实需要直推时：ALLOW_MAIN_PUSH=1 git push ...
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ] && [ "${ALLOW_MAIN_PUSH:-0}" != "1" ]; then
+    echo "✗ 禁止直接推送到 main。请在功能分支上提交，然后创建 PR（/handoff）。" >&2
+    echo "  如确有必要：ALLOW_MAIN_PUSH=1 git push ..." >&2
+    exit 1
+  fi
+done
+exit 0
