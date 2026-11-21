@@ -1,6 +1,6 @@
 # 规格：网页、登录与 API（web）
 
-- 状态：草稿（待人审核）
+- 状态：已审核（2026-11-21），部署细节见 ADR-005 和 docs/specs/deploy-nas.md
 - 分支：feat/web
 - 依赖：ingest-garmin（已合并）、metrics（指标）；饮食页的数据接口在 nutrition-weight 规格
 - 相关：ADR-001（Web + PWA）、ADR-003（多用户）、ADR-004（技术栈）
@@ -13,7 +13,7 @@
 - 不做注册页：账号由管理员在服务器上用命令创建
 - 不做推送通知、不做离线查看健康数据
 - 饮食记录和体重录入的接口与交互放在 nutrition-weight 规格（本规格只放饮食页的外壳和导航）
-- 不做 HTTPS 终止和部署（另写部署规格：建议 Tailscale 或反向代理）
+- 不做 HTTPS：部署在家庭局域网，用 http://192.168.88.252:<端口> 访问（ADR-005）
 
 ## 用户与登录
 - **网页用户**和 **Garmin 账号**分开：`web_user` 表关联一个 `garmin_account`（ADR-003）
@@ -52,6 +52,7 @@
 | GET | /api/today?date= | 默认今天。返回 metrics 的 DailySummary（恢复、负荷、睡眠、当天运动、消耗）+ 热量环所需数据（见 nutrition-weight） |
 | GET | /api/trends?metric=&days= | metric ∈ recovery / hrv / rhr / sleep / strain / kcal / weight / activity_days；days ∈ 7 / 30 / 90。返回每天的数值和该区间的汇总（与样稿汇总卡片一致） |
 | GET | /api/activities?before=&limit= | 运动列表，按开始时间倒序，分页（默认 30 条） |
+| GET | /api/family/status | 仅管理员：每个成员的显示名、Garmin 区域、最近同步时间和结果、token 是否失效（不含健康数据） |
 | GET | /api/activities/{id} | 运动详情：时长、距离、消耗、平均/最大心率、训练效果、心率区间、设备、负荷贡献；不属于本人返回 404 |
 
 ## 前端
@@ -64,7 +65,8 @@
   "我的"页的风格和默认页面改为调用 PATCH /api/me/settings
 - show_food=false 时隐藏饮食页导航、今日页热量环和热量卡片、趋势页的热量和体重图表
 - 数据为 None 时显示原因（例如"基线建立中，还需 5 天数据"、"昨晚没有 HRV 数据"），不显示 0
-- PWA：`manifest.webmanifest`（名称、图标、主题色）、`sw.js` 只缓存静态文件，不缓存 /api/
+- PWA：`manifest.webmanifest`（名称、图标、主题色）+ iOS 的 `apple-mobile-web-app-capable` 等 meta，支持"添加到主屏幕"后全屏打开。
+  局域网 http 下浏览器不运行 service worker，所以本期不做 `sw.js`（以后改为 https 访问时再加，只缓存静态文件，不缓存 /api/）
 
 ## 运行
 ```
@@ -89,7 +91,10 @@ garmin-recovery serve [--host 127.0.0.1] [--port 8000]
 - [ ] 前端：静态文件可访问；index.html 不需要登录即可加载（登录页在前端渲染）
 - [ ] 前端：手机宽度（400px）和电脑宽度（1280px）下页面不出现横向滚动（用 Playwright 截图检查，作为冒烟测试，不进 CI）
 - [ ] 日志里不出现密码、会话 token、cookie
+- [ ] 管理员接口只返回其他成员的同步状态字段，不包含任何健康数据；非管理员访问返回 403
 
-## 开放问题
-1. 部署方式：Tailscale（只有家庭成员的设备能访问，推荐）还是公网域名 + HTTPS？会单独写部署规格
-2. 是否需要"管理员可以查看所有人的同步状态"（只看状态，不看健康数据）？建议需要，放到"我的"页的家庭成员卡片
+## 已决定的问题（2026-11-21）
+1. 部署：家里 NAS 的 Docker，局域网 http 访问（用户决定，见 ADR-005、deploy-nas 规格）
+2. 管理员可以查看所有人的**同步状态**（最近同步时间、结果、token 是否失效），看不到任何健康数据。
+   `web_user` 增加 `is_admin` 字段，`user add --admin` 设置；"我的"页的家庭成员卡片只对管理员显示其他人的状态。
+   （Lead 按推荐做法先写入，用户可在审核时修改）

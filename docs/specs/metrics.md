@@ -1,6 +1,6 @@
 # 规格：恢复分、负荷、睡眠需求（metrics）
 
-- 状态：草稿（待人审核）
+- 状态：已审核（2026-11-21）
 - 分支：feat/metrics
 - 依赖：ingest-garmin（已合并）
 - 相关：ADR-001（分层：metrics 是纯函数）
@@ -145,6 +145,6 @@ activities（当天运动列表，含各自负荷贡献）、burn_kcal（daily_s
 - Banister EW (1991). Modeling elite athletic performance.（TRIMP）
 - Tanaka H et al. (2001). Age-predicted maximal heart rate revisited. *JACC*.（208 − 0.7 × 年龄）
 
-## 开放问题
-1. 基础睡眠需求默认 7.5 小时，是否合适？（以后可以在"我的"里设置）
-2. 恢复分的权重 0.60 / 0.25 / 0.15 是初始值。上线后是否要加"今天感觉怎么样（1–5 分）"的打卡，积累数据来校准？
+## 已决定的问题（2026-11-21 用户确认）
+1. 基础睡眠需求默认 7.5 小时，以后可以在"我的"里设置
+2. 恢复分权重先用初始值；"主观感受打卡"校准以后另写规格
