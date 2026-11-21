@@ -1,0 +1,23 @@
+{
+  "userProfilePK": 100001,
+  "calendarDate": "2026-11-20",
+  "startTimestampGMT": "2026-11-19T16:00:00.0",
+  "endTimestampGMT": "2026-11-20T16:00:00.0",
+  "startTimestampLocal": "2026-11-20T00:00:00.0",
+  "endTimestampLocal": "2026-11-21T00:00:00.0",
+  "maxHeartRate": 172,
+  "minHeartRate": 48,
+  "restingHeartRate": 52,
+  "lastSevenDaysAvgRestingHeartRate": 53,
+  "heartRateValueDescriptors": [
+    {"index": 0, "key": "timestamp"},
+    {"index": 1, "key": "heartrate"}
+  ],
+  "heartRateValues": [
+    [1795104000000, 58],
+    [1795104120000, null],
+    [1795104240000, 61],
+    [1795104360000, null],
+    [1795104480000, 60]
+  ]
+}
