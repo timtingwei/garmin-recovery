@@ -52,9 +52,7 @@ services:
 ## 首次部署与迁移步骤（写进 docs/deploy.md）
 1. 在 NAS 上创建数据目录，复制 docker-compose.yml
 2. 构建或导入镜像，`docker compose up -d`
-3. 迁移数据（二选一）：
-   - **直接复制**开发服务器上的 `data/garmin.db` 到数据目录（最快）
-   - 或复制 `data/raw/me/` 后在容器里运行 `garmin-recovery import-raw me /data/raw/me`
+3. 迁移数据：复制 `data/raw/me/` 到数据目录的 `raw/me/`，在容器里运行 `garmin-recovery import-raw me /data/raw/me`
 4. 在容器里为每个 Garmin 账号登录一次（本人输入密码）：`docker compose exec garmin-recovery garmin-recovery login <账号>`
 5. 创建网页用户：`docker compose exec garmin-recovery garmin-recovery user add <用户名> --account <账号> [--admin]`
 6. 家人的 Garmin 账号：`account add` → 她本人 `login` → `backfill <账号> --days 365`
@@ -83,6 +81,18 @@ services:
   `VOLUME /data`，`EXPOSE 8000`，`CMD ["garmin-recovery", "run", "--host", "0.0.0.0", "--port", "8000"]`
 - GitHub Actions `.github/workflows/docker.yml`：pull_request 时运行测试并构建镜像（不推送）；push 到 main 时测试通过后构建并推送
   `ghcr.io/timtingwei/garmin-recovery:latest` 和 `:sha-<7 位>`，平台 linux/amd64，使用 GITHUB_TOKEN（packages: write）
+
+## 规格缺口决议（2026-11-21，Tester 提出，Lead 决定）
+1. `scheduler.parse_times(text) -> list[time]` 解析 SYNC_TIMES（逗号分隔、允许空格、`9:00` 也可），非法值抛 ValueError；
+   `run` 命令读取 `SYNC_TIMES`（默认 `09:00,21:00`）和 `TZ`（默认 `Asia/Shanghai`）
+2. 定时任务 `scheduled_job(store, db_path, source_factory)`（放在 `garmin_recovery.scheduler`）：先 `sync_all`，然后**无论同步是否出错都备份**；
+   备份目录 = 数据库所在目录下的 `backups/`
+3. `sync_all(store, source_factory, *, now=None, sleep=time.sleep) -> dict[str, SyncResult]`（键为账号名）；
+   生产环境的 source_factory 为 `lambda acc: GarminSource(acc.region, tokenstore)`
+4. 仓库里不放 docker-compose.yml，compose 示例只在 docs/deploy.md 中
+5. 数据迁移统一用 `import-raw`（复制 data/raw/<账号>/ 后导入），不直接复制数据库文件
+6. next_run：times 为空或 now 不带时区时抛 ValueError
+7. 镜像私有、amd64、重建容器后数据还在，这些由 GitHub Actions 构建和用户在 NAS 上部署时验证
 
 ## 验收标准
 - [ ] `docker buildx build --platform linux/amd64` 成功
