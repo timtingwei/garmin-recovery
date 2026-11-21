@@ -120,6 +120,30 @@ def series(store: Store, account_id: int, metric: str, start: date, end: date) -
 sleep_need_hours（今晚）、sleep_stages（深/浅/REM/清醒秒数）、sleep_start_utc / sleep_end_utc、
 activities（当天运动列表，含各自负荷贡献）、burn_kcal（daily_stats.total_kcal）。
 
+### 规格缺口决议（2026-11-21，Tester 提出，Lead 决定）
+1. 性别取 profile.sex 的 Garmin 原始值，不区分大小写：`FEMALE` 用女性系数，其他（`MALE`、None、未知）用男性系数
+2. strain() 内部先按时间排序；每个点的 Δt = 到**当天**下一个点的分钟数（上限 5）；当天最后一个点 Δt = 0，不用第二天的点
+3. 基线标准差用样本标准差（ddof = 1）
+4. recovery() 使用传入的全部历史（调用方负责传"当天之前 30 天"），与顺序无关
+5. 只有静息心率基线不足 14 天时，不影响恢复分，z_rhr = 0；只有 HRV 基线不足时才返回 baseline_building
+6. 原因优先级：恢复分 no_hrv > baseline_building；负荷 no_hr_samples > no_resting_hr > no_max_hr
+7. 呼吸频率基线同样需要 ≥ 14 天，不足或历史为空时不给提醒
+8. 年龄 = 当天年份 − 出生年份；Tanaka 结果四舍五入为整数
+9. "过去 365 天"= [当天 − 364, 当天]，包含当天
+10. sleep_need_hours：strain_today 为 None 时没有加成；last_nights_hours 中的 None 忽略（不当成欠睡）；按传入的晚数计算
+11. 睡眠的"晚"用 daily_sleep.day（醒来那天）表示：
+    - 今晚需求：负荷用当天负荷，最近 3 晚 = day、day−1、day−2 的睡眠
+    - 昨晚需求（用于睡眠表现）：负荷用前一天的负荷，最近 3 晚 = day−1、day−2、day−3 的睡眠
+12. 负荷为 None 时：trimp = 0、activity_scores = {}、other_score = None。activity_scores 包含贡献为 0 的运动，保留 1 位小数；
+    other_score = round(总负荷 − Σ 运动贡献, 1)
+13. 运动时段为半开区间 [开始, 开始 + 时长)；落在多条运动重叠部分的点，只归属开始时间最早的那条
+14. DailySummary 是 dataclass；sleep_stages 是 dict，键为 deep / light / rem / awake（秒）；sleep_start_utc / sleep_end_utc 为字符串；
+    activities 是 `ActivitySummary(id, type, start_utc, duration_s, avg_hr, max_hr, kcal, strain)` 的列表，strain 为该运动的负荷贡献
+15. series：hrv = daily_hrv.last_night_avg，rhr = daily_stats.resting_hr，sleep_hours = daily_sleep.total_s / 3600，
+    sleep_score = daily_sleep.score，recovery / strain 与 daily_summary 相同；metric 不合法时抛 ValueError
+16. daily_summary / series 遇到不存在的账号时抛 ValueError
+17. sleep_need_hours 的 docstring 说明这是本项目自定的启发式规则（没有对应文献）
+
 ## 验收标准
 - [ ] 基线：有效天数 13 天返回 None，14 天返回值；None 值被忽略；不包含当天
 - [ ] 基线：标准差低于下限时使用下限
