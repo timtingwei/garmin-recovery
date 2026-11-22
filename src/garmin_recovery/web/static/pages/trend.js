@@ -1,7 +1,7 @@
 import { bars, css, kcal as kcalChart, line, niceRange, ticksFor, weight as weightChart } from "../charts.js";
 import { WK, hm } from "../util.js";
 
-export const CHARTS = [["recovery", "恢复"], ["hrv", "HRV"], ["rhr", "静息心率"], ["sleep", "睡眠"], ["strain", "负荷"], ["kcal", "热量缺口"], ["weight", "体重"], ["activity_days", "运动频次"]];
+export const CHARTS = [["recovery", "恢复"], ["hrv", "HRV"], ["rhr", "静息心率"], ["sleep", "睡眠"], ["strain", "负荷"], ["kcal", "热量缺口"], ["weight", "体重"], ["eta", "预计达成"], ["activity_days", "运动频次"]];
 const zoneColor = (v) => css(v >= 67 ? "--good" : v >= 34 ? "--warn" : "--bad");
 const f1 = (v) => v == null ? "—" : (Math.round(v * 10) / 10).toString();
 const f0 = (v) => v == null ? "—" : Math.round(v).toLocaleString();
@@ -48,11 +48,18 @@ export function render(state, data) {
         stats = [["平均摄入", f0(s.avg_intake)], ["平均消耗", f0(s.avg_burn)], ["平均缺口", f0(s.avg_deficit)], ["理论减重", s.theoretical_kg == null ? "—" : s.theoretical_kg.toFixed(1) + " kg"], ["漏记", s.missing_days + " 天"]]; break; }
       case "weight": title = "体重（kg）：点为每次称重，线为趋势"; body = weightChart(p);
         stats = [["当前趋势", s.current_trend == null ? "—" : s.current_trend.toFixed(1) + " kg"], ["区间变化", s.change_kg == null ? "—" : (s.change_kg > 0 ? "+" : "") + s.change_kg.toFixed(1) + " kg"], ["每周速度", s.weekly_rate_kg == null ? "—" : (s.weekly_rate_kg > 0 ? "+" : "") + s.weekly_rate_kg.toFixed(2) + " kg"]]; break;
+      case "eta": { title = "预计达成目标还需要的天数（按当天之前 30 天的平均缺口）";
+        const vals = p.map((x) => x.value).filter((v) => v != null);
+        if (!vals.length) { body = '<p class="reason">还没有预计天数：需要设置目标体重、有称重，并且记录满 7 天</p>'; break; }
+        const [lo, hi] = niceRange(vals);
+        body = line(p, lo, hi, ticksFor(lo, hi), null, (v) => `约 ${v} 天`);
+        const last = [...p].reverse().find((x) => x.value != null);
+        stats = [["最新", last ? last.value + " 天" : "—"], ["区间内最少", Math.min(...vals) + " 天"], ["区间内最多", Math.max(...vals) + " 天"]]; break; }
       case "activity_days": title = "运动日历：每格显示时长和消耗"; body = calendar(p, range);
         stats = [["运动天数", `${s.active_days} / ${range} 天`], ["总时长", hm(s.total_duration_s / 3600)], ["总消耗", s.total_kcal.toLocaleString() + " kcal"], ["每周平均", f1(s.avg_active_days_per_week) + " 天"]]; break;
     }
   }
-  const charts = CHARTS.filter(([k]) => state.me.settings.show_food || (k !== "kcal" && k !== "weight"))
+  const charts = CHARTS.filter(([k]) => state.me.settings.show_food || !["kcal", "weight", "eta"].includes(k))
     .filter(([k]) => state.me.settings.show_recovery || !["recovery", "hrv", "strain"].includes(k));
   return `
   <div class="page-head"><h1>趋势</h1></div>

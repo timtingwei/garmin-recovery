@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 
 KCAL_PER_KG = 7700
+DEFAULT_KCAL_PER_STEP = 0.04
+STEPS_PER_MINUTE = 100
+MIN_COMPLETE_DAYS = 7
 K_MIN, K_MAX = 0.80, 1.20
 FLOOR_FEMALE, FLOOR_OTHER = 1200, 1500
 
@@ -79,16 +83,84 @@ def calibration(
 
 
 def suggested_intake(
-    avg_burn: float, k: float, weekly_rate_kg: float, sex: str | None
+    avg_burn: float,
+    k: float,
+    weekly_rate_kg: float,
+    sex: str | None,
+    *,
+    extra_exercise_kcal: float = 0.0,
+    eat_back_pct: int = 0,
 ) -> tuple[int, bool]:
     """建议摄入，返回 (kcal, 是否触发安全下限)。
 
-    公式：建议 = round(k × 平均消耗 − 每周目标减重 × 7700 / 7)
-    安全下限：女性（sex = FEMALE，不区分大小写）1200，其他 1500；
+    公式：建议 = round(k × 平均消耗 − 每周目标减重 × 7700 / 7 + 吃回比例 × 额外运动消耗)
+    额外运动消耗 X = max(0, 今天运动消耗 − 平时运动消耗)，由调用方计算；
+    吃回比例 = eat_back_pct / 100。
+    安全下限（在加上吃回之后兜底）：女性（sex = FEMALE，不区分大小写）1200，其他 1500；
     低于下限时返回下限，正好等于下限不算触发。
     """
-    kcal = round(k * avg_burn - weekly_rate_kg * KCAL_PER_KG / 7)
+    kcal = round(
+        k * avg_burn - target_deficit(weekly_rate_kg) + eat_back_pct / 100 * extra_exercise_kcal
+    )
     floor = FLOOR_FEMALE if (sex or "").upper() == "FEMALE" else FLOOR_OTHER
     if kcal < floor:
         return floor, True
     return int(kcal), False
+
+
+def target_deficit(weekly_rate_kg: float) -> float:
+    """每天的目标热量缺口 D = 每周目标减重 × 7700 / 7（0.5 kg/周 → 550 kcal）。"""
+    return weekly_rate_kg * KCAL_PER_KG / 7
+
+
+def projected_burn(
+    burn_so_far: float | None,
+    avg_burn: float,
+    avg_exercise: float,
+    exercise_today: float,
+    k: float,
+) -> float:
+    """今天的预计全天消耗 P = max(截至目前的消耗（没有时为 0）, k × (B − Ē) + E)。
+
+    B = 过去 14 天平均全天消耗，Ē = 过去 14 天平均运动消耗，E = 今天运动消耗，k = 体重校准系数。
+    白天 Garmin 的消耗只算到当前时刻，所以用"平时不含运动的消耗 + 今天的运动"估算全天。
+    """
+    return max(burn_so_far or 0.0, k * (avg_burn - avg_exercise) + exercise_today)
+
+
+def walk_equivalent(kcal: float, kcal_per_step: float | None) -> tuple[int, int]:
+    """把还差的缺口换算成走路：步数 = ceil(kcal / 每步消耗)，分钟 = ceil(步数 / 100)。
+
+    每步消耗 = 过去 14 天活动消耗合计 / 步数合计；为 None 或 ≤ 0 时用 0.04 kcal/步。
+    kcal ≤ 0 时返回 (0, 0)。
+    """
+    if kcal <= 0:
+        return 0, 0
+    ok = kcal_per_step is not None and kcal_per_step > 0
+    per = kcal_per_step if ok and kcal_per_step is not None else DEFAULT_KCAL_PER_STEP
+    steps = math.ceil(round(kcal / per, 6))
+    return steps, math.ceil(steps / STEPS_PER_MINUTE)
+
+
+def eta_days(
+    trend_kg: float | None,
+    target_kg: float | None,
+    avg_deficit: float | None,
+    complete_days: int,
+) -> tuple[int | None, str | None]:
+    """预计达成目标体重的天数，返回 (天数, 原因)。
+
+    天数 = ceil((趋势体重 − 目标体重) × 7700 / 平均每天缺口)
+    判断顺序：没有目标或趋势 → (None, "no_goal")；剩余 ≤ 0 → (0, "goal_reached")；
+    完整日 < 7 → (None, "insufficient_days")；平均缺口 ≤ 0 → (None, "not_losing")。
+    """
+    if trend_kg is None or target_kg is None:
+        return None, "no_goal"
+    remaining = trend_kg - target_kg
+    if remaining <= 0:
+        return 0, "goal_reached"
+    if complete_days < MIN_COMPLETE_DAYS or avg_deficit is None:
+        return None, "insufficient_days"
+    if avg_deficit <= 0:
+        return None, "not_losing"
+    return math.ceil(round(remaining * KCAL_PER_KG / avg_deficit, 9)), None

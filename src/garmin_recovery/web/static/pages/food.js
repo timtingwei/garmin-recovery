@@ -59,7 +59,10 @@ export function render(state, data) {
       <div class="row"><span>已吃 <span class="big">${round(e.intake_kcal)}</span> / 建议 ${round(e.suggested_kcal)} kcal</span>
         ${e.suggested_kcal != null ? `<span class="pill ${over ? "bad" : "good"}">${over ? "超出 " + round(-e.remaining_kcal) : "还可以吃 " + round(e.remaining_kcal)}</span>` : ""}</div>
       <div class="meter" style="margin:10px 0 6px"><i style="width:${Math.min(100, (e.ratio || 0) * 100)}%;background:var(${over ? "--bad" : "--intake"})"></i></div>
-      <div class="legend"><span>Garmin 估算消耗 ${round(e.burn_kcal)}${data.day === state.baseDay ? "（截至目前）" : ""}</span>${e.deficit_kcal != null ? `<span>缺口 ${round(e.deficit_kcal)}${data.day === state.baseDay ? "（截至目前）" : ""}</span>` : ""}<span>目标每周 −${state.goal?.weekly_rate_kg ?? 0.5} kg</span></div>
+      <div class="legend"><span>${data.day === state.baseDay ? "预计消耗" : "消耗"} ${round(e.projected_burn)}</span><span>今日缺口 ${round(e.deficit_today)} / 目标 ${round(e.target_deficit)}</span></div>
+      ${e.remaining_deficit == null ? "" : e.remaining_deficit > 0 ? `<p class="sub">缺口还差 <b>${round(e.remaining_deficit)}</b>：少吃 ${round(e.remaining_deficit)} kcal，或多走约 ${round(e.steps_equiv)} 步（${e.walk_minutes} 分钟）</p>`
+        : `<p class="sub">今日缺口目标已完成${data.day === state.baseDay && e.remaining_kcal > 0 ? `，还可以再吃 ${round(e.remaining_kcal)} kcal` : ""}</p>`}
+      ${e.eat_back_kcal > 0 ? `<p class="sub">今天运动多消耗 ${round(e.extra_exercise_kcal)} → 可多吃 ${round(e.eat_back_kcal)}</p>` : ""}
       ${e.floor_applied ? '<p class="reason">目标减重速度过快，已按安全下限给出建议</p>' : ""}
       ${e.calibration_reason ? "" : '<p class="reason">建议摄入已按你的实际体重变化校准</p>'}
       ${hint}

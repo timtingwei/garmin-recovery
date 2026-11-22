@@ -1,7 +1,53 @@
 import { css } from "../charts.js";
 import { REASON, ZONE_CLASS, ZONE_TEXT, esc, hm, localTime, ring, typeName } from "../util.js";
 
+const n0 = (v) => (v == null ? "—" : Math.round(v).toLocaleString());
+const md = (iso) => `${+iso.slice(5, 7)}月${+iso.slice(8, 10)}日`;
+
+// 30 天"预计达成天数"迷你折线（没有值的天断开）
+function spark(history) {
+  const vals = history.map((h) => h.days).filter((v) => v != null);
+  if (vals.length < 2) return "";
+  const lo = Math.min(...vals), hi = Math.max(...vals), span = hi - lo || 1, n = history.length - 1;
+  let d = "", pen = false;
+  history.forEach((h, i) => {
+    if (h.days == null) { pen = false; return; }
+    const x = (i / n) * 120, y = 4 + (1 - (h.days - lo) / span) * 22;
+    d += `${pen ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)} `; pen = true;
+  });
+  return `<svg class="spark" viewBox="0 0 120 30" aria-hidden="true"><path d="${d}" fill="none" stroke="${css("--accent")}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+}
+
+function progressCard(wp) {
+  const head = `距目标 ${wp.target_kg} kg 还差 <b>${wp.remaining_kg == null ? "—" : Math.max(0, wp.remaining_kg).toFixed(1)}</b> kg`;
+  const body = wp.reason === "goal_reached" ? '<p class="advice">已达成目标体重</p>'
+    : wp.reason === "insufficient_days" ? `<p class="reason">记录满 7 天后显示预计时间（目前 ${wp.complete_days} 天）</p>`
+    : wp.reason === "not_losing" ? '<p class="reason">按最近节奏体重不会下降</p>'
+    : wp.days > 3650 || !wp.eta ? '<p class="reason">按最近节奏需要超过 10 年，缺口太小了</p>'
+    : `<div class="row"><span>按最近节奏约 <span class="big">${wp.days}</span> 天<span class="sub">（${md(wp.eta)}）</span></span>${wp.delta_vs_yesterday == null ? "" : wp.delta_vs_yesterday > 0 ? `<span class="pill good">比昨天 ↓${wp.delta_vs_yesterday} 天</span>` : wp.delta_vs_yesterday < 0 ? `<span class="pill warn">比昨天 ↑${-wp.delta_vs_yesterday} 天</span>` : '<span class="pill">持平</span>'}</div>`;
+  return `<section class="card" id="d-progress"><h2>减重进度</h2><p>${head}</p>${body}${spark(wp.history)}</section>`;
+}
+
+function deficitCard(en, isToday) {
+  const est = isToday ? "预计消耗" : "消耗";
+  const left = en.remaining_deficit;
+  const room = en.remaining_kcal;
+  const how = left == null ? "" : left <= 0 ? (isToday && room > 0 ? `<p class="advice">已达标，还可以再吃 ${n0(room)} kcal</p>` : '<p class="advice">今日缺口目标已完成</p>')
+    : `<p class="sub">还差 <b>${n0(left)}</b>：少吃 ${n0(left)} kcal，或多走约 ${n0(en.steps_equiv)} 步（${en.walk_minutes} 分钟）</p>`;
+  const eatBack = en.eat_back_kcal > 0 ? `<p class="sub">今天运动多消耗 ${n0(en.extra_exercise_kcal)} → 可多吃 ${n0(en.eat_back_kcal)}</p>` : "";
+  return `<section class="card" id="d-deficit"><h2>今日缺口</h2>
+    <div><span class="big">${n0(en.deficit_today)}</span> <span class="sub">/ 目标 ${n0(en.target_deficit)} kcal</span></div>
+    <div class="metrics">
+      <div class="metric"><span class="k">已吃</span><span class="v">${n0(en.intake_kcal)} <small>kcal</small></span><span class="act-meta">建议 ${n0(en.suggested_kcal)}</span></div>
+      <div class="metric"><span class="k">${est}</span><span class="v">${n0(en.projected_burn)} <small>kcal</small></span>${isToday ? '<span class="act-meta">估算</span>' : ""}</div>
+    </div>
+    ${how}${eatBack}
+    ${en.floor_applied ? '<p class="reason">目标减重速度过快，已按安全下限给出建议</p>' : ""}
+    <button class="more" data-goto-food>记录饮食</button></section>`;
+}
+
 export function render(state, t) {
+  const wp = t.weight_progress;
   const rec = t.recovery, st = t.strain, z = rec.zone;
   const zc = ZONE_CLASS[z] || "warn";
   const item = (id, html, name) => `<a class="ring-item" href="#d-${id}" data-jump="d-${id}">${html}<span class="ring-name">${name}</span></a>`;
@@ -13,8 +59,10 @@ export function render(state, t) {
   ];
   const en = t.energy;
   if (showFood) {
-    const pct = en?.ratio == null ? null : Math.round(en.ratio * 100);
-    rings.push(item("kcal", ring(en?.ratio == null ? null : en.ratio, 1, css(en?.status === "over" ? "--bad" : "--good"), pct == null ? "—" : `${pct}<small>%</small>`), "热量"));
+    // 缺口环：已吃 ÷ 今日可吃额度（建议摄入，已含吃回）；中间"还可吃 X"，吃超了变红（规格 A3）
+    const budget = en?.suggested_kcal, left = en?.remaining_kcal, over = left != null && left < 0;
+    const text = budget == null ? "—" : `<small class="pre">${over ? "超出" : "还可吃"}</small>${Math.round(Math.abs(left)).toLocaleString()}`;
+    rings.push(item("deficit", ring(budget ? en.intake_kcal : null, budget || 1, css(over ? "--bad" : "--good"), text), "缺口"));
   }
 
   const [hlo, hhi] = rec.hrv_range || [];
@@ -77,14 +125,7 @@ export function render(state, t) {
       <div class="legend"><span><i style="background:var(--st-deep)"></i>深睡 ${hm((stg.deep || 0) / 3600)}</span><span><i style="background:var(--st-rem)"></i>REM ${hm((stg.rem || 0) / 3600)}</span><span><i style="background:var(--st-light)"></i>浅睡 ${hm((stg.light || 0) / 3600)}</span><span><i style="background:var(--warn)"></i>清醒 ${Math.round((stg.awake || 0) / 60)}m</span></div>`}
       <p class="sub">今晚建议睡 <b>${hm(t.sleep_need_hours)}</b></p>
     </section>
-    ${showFood && en ? `<section class="card" id="d-kcal"><h2>今日热量</h2>
-      <div><span class="big">${Math.round(en.intake_kcal).toLocaleString()}</span> <span class="sub">/ ${en.suggested_kcal == null ? "—" : en.suggested_kcal.toLocaleString()} kcal 已吃</span></div>
-      ${en.suggested_kcal != null ? `<span class="pill ${en.status === "over" ? "bad" : "good"}">${en.status === "over" ? "超出 " + Math.round(-en.remaining_kcal) : "还可以吃 " + Math.round(en.remaining_kcal)} kcal</span>` : ""}
-      <div class="metrics">
-        <div class="metric"><span class="k">消耗</span><span class="v">${en.burn_kcal == null ? "—" : en.burn_kcal.toLocaleString()} <small>kcal</small></span><span class="act-meta">${t.day === state.baseDay ? "截至目前" : "Garmin 估算"}</span></div>
-        <div class="metric"><span class="k">热量缺口</span><span class="v">${en.deficit_kcal == null ? "—" : Math.round(en.deficit_kcal)} <small>kcal</small></span><span class="act-meta">${!en.complete ? "记录完整后计算" : t.day === state.baseDay ? "截至目前" : ""}</span></div>
-      </div>
-      ${en.floor_applied ? '<p class="reason">目标减重速度过快，已按安全下限给出建议</p>' : ""}
-      <button class="more" data-goto-food>记录饮食</button></section>` : ""}
+    ${showFood && wp && wp.reason !== "no_goal" ? progressCard(wp) : ""}
+    ${showFood && en ? deficitCard(en, t.day === state.baseDay) : ""}
   </div>`;
 }

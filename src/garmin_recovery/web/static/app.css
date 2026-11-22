@@ -2,7 +2,7 @@
 :root {
   --bg: #f3f5f6; --surface: #ffffff; --surface-2: #e9eef0; --line: #d6dee2;
   --fg: #16232b; --muted: #5f707a; --accent: #1f6f8b; --accent-soft: #d3e7ee;
-  --good: #2e9a5b; --warn: #d39b1c; --bad: #d1493f; --burn: #c9d6dc; --intake: #1f6f8b;
+  --good: #2e9a5b; --good-strong: #1d6e3f; --warn: #d39b1c; --bad: #d1493f; --burn: #c9d6dc; --intake: #1f6f8b;
   --strain: #1f6f8b; --sleep: #5a8fc7; --st-deep: #2f5d8c; --st-rem: #5a8fc7; --st-light: #a9c6e3;
   --font-body: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   --font-num: "Space Grotesk", "SF Pro Display", "Segoe UI", system-ui, sans-serif;
@@ -11,12 +11,12 @@
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
   --bg: #0f171c; --surface: #172229; --surface-2: #1f2d35; --line: #2a3a43;
   --fg: #e6eef1; --muted: #8fa2ac; --accent: #5cb3cf; --accent-soft: #1d3a46;
-  --good: #4cc07c; --warn: #e5b13c; --bad: #ec6a5f; --burn: #34474f; --intake: #5cb3cf;
+  --good: #4cc07c; --good-strong: #2a8f55; --warn: #e5b13c; --bad: #ec6a5f; --burn: #34474f; --intake: #5cb3cf;
   --strain: #5cb3cf; --sleep: #7ea7d6; --st-deep: #3d6fa3; --st-rem: #7ea7d6; --st-light: #3a5468; color-scheme: dark } }
 :root[data-theme="dark"] {
   --bg: #0f171c; --surface: #172229; --surface-2: #1f2d35; --line: #2a3a43;
   --fg: #e6eef1; --muted: #8fa2ac; --accent: #5cb3cf; --accent-soft: #1d3a46;
-  --good: #4cc07c; --warn: #e5b13c; --bad: #ec6a5f; --burn: #34474f; --intake: #5cb3cf;
+  --good: #4cc07c; --good-strong: #2a8f55; --warn: #e5b13c; --bad: #ec6a5f; --burn: #34474f; --intake: #5cb3cf;
   --strain: #5cb3cf; --sleep: #7ea7d6; --st-deep: #3d6fa3; --st-rem: #7ea7d6; --st-light: #3a5468; color-scheme: dark }
 
 * { box-sizing: border-box }
@@ -53,9 +53,11 @@ button:focus-visible, .chip:focus-visible, .act-row:focus-visible { outline: 2px
 .ring .val b { font-family: var(--font-num); font-size: 36px; line-height: 1 }
 .ring .val span { font-size: 12px; color: var(--muted) }
 .ring .val b small { font-size: .5em; margin-left: 1px }
+.ring .val b small.pre { display: block; font-family: var(--font-body); font-size: 11px; font-weight: 500; color: var(--muted); margin: 0 0 3px }
 .recovery > div:last-child { min-width: 0 }
 .recovery .sub { color: var(--muted); font-size: 13px; margin: 6px 0 0 }
 .advice { font-size: 15px; font-weight: 500 }
+.spark { display: block; width: 100%; height: 36px; margin-top: 8px }
 .pill { display: inline-block; white-space: nowrap; font-size: 12px; padding: 2px 8px; border-radius: 99px; font-weight: 500 }
 .pill.good { background: color-mix(in srgb, var(--good) 18%, transparent); color: var(--good) }
 .pill.warn { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn) }
@@ -110,6 +112,7 @@ button:focus-visible, .chip:focus-visible, .act-row:focus-visible { outline: 2px
 /* 饮食 */
 .meal { display: grid; grid-template-columns: 3.5em 1fr auto; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); align-items: baseline }
 .meal .k { color: var(--muted); font-size: 13px }
+a.add { text-decoration: none; display: inline-block }
 .add { border: 1px dashed var(--accent); color: var(--accent); background: none; border-radius: 10px; padding: 6px 12px; cursor: pointer }
 .foods { display: flex; flex-wrap: wrap; gap: 6px }
 

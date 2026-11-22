@@ -211,9 +211,13 @@ def test_energy_day_no_logs(world: World) -> None:
 
 
 def test_energy_day_basic_fields(world: World, ns: Any) -> None:
-    """A：消耗固定 2500，k = 1（没有校准数据），默认每周 0.5 kg → 建议 1950。用昨天（Y）。"""
+    """A：消耗固定 2500，k = 1（没有校准数据），默认每周 0.5 kg → 建议 1950。用昨天（Y）。
+
+    deficit-health 决议 1：吃回对所有日子生效，Y 有 600 kcal 运动；这里把吃回比例设为 0，
+    只检查原有字段（吃回见 tests/test_deficit_a.py）。"""
     a = world.a.id
     set_burn(world.store, a, days_back(60), 2500)
+    ns.set_goal(a, None, 0.5, eat_back_pct=0)
     ns.add_log(a, Y, "breakfast", "x", 400)
     ns.add_log(a, Y, "lunch", "y", 700)
     e = energy(world, Y)
@@ -279,10 +283,12 @@ def test_energy_day_avg_burn_ignores_missing_days(world: World) -> None:
     assert e.floor_applied is False
 
 
-def test_energy_day_avg_burn_window_is_previous_14_days(world: World) -> None:
+def test_energy_day_avg_burn_window_is_previous_14_days(world: World, ns: Any) -> None:
     """决议 2：14 天平均消耗 = D−14 … D−1，不含当天，也不含 D−15。
-    D−14 … D−1 为 2500，D 和 D−15 为 9000：正确口径 1950；含当天的口径 ≈ 2414。"""
+    D−14 … D−1 为 2500，D 和 D−15 为 9000：正确口径 1950；含当天的口径 ≈ 2414。
+    deficit-health 决议 1：Y 有运动会带来吃回，这里把吃回比例设为 0 只检查消耗窗口。"""
     a = world.a.id
+    ns.set_goal(a, None, 0.5, eat_back_pct=0)
     set_burn(world.store, a, days_back(60), 9000)
     set_burn(world.store, a, days_back(14, D - timedelta(days=1)), 2500)
     e = energy(world)

@@ -318,7 +318,7 @@ function readServings() {
 // 饮食数据变化后：清掉受影响的缓存（饮食、今日热量环、热量和体重趋势）
 function foodChanged() {
   state.food.cache = {}; state.todayCache = {};
-  for (const k of Object.keys(state.trend.data)) if (/^(kcal|weight):/.test(k)) delete state.trend.data[k];
+  for (const k of Object.keys(state.trend.data)) if (/^(kcal|weight|eta):/.test(k)) delete state.trend.data[k];
 }
 async function foodAction(fn) {
   try { await fn(); foodChanged(); await go("food"); }
@@ -417,7 +417,7 @@ document.addEventListener("change", (e) => {
   if (e.target.matches?.("[data-food-day]")) { state.food.day = e.target.value; return go("food"); }
   if (e.target.matches?.("[data-goal]")) {
     const target = parseFloat($("#goalTarget").value), rate = parseFloat($("#goalRate").value);
-    api.setGoal({ target_kg: Number.isNaN(target) ? null : target, weekly_rate_kg: rate })
+    api.setGoal({ target_kg: Number.isNaN(target) ? null : target, weekly_rate_kg: rate, eat_back_pct: parseInt($("#goalEatBack").value, 10) })
       .then((g) => { state.goal = g; foodChanged(); render(); }).catch(handle);
     return;
   }
