@@ -102,6 +102,16 @@ def weight_series(store: Store, account_id: int, start: date, end: date) -> list
     return out
 
 
+def _eta_date(today: date, days: int | None) -> str | None:
+    """预计日期；平均缺口极小导致天数超出日期范围时为 None（Codex PR 29），天数照常返回。"""
+    if days is None:
+        return None
+    try:
+        return (today + timedelta(days=days)).isoformat()
+    except OverflowError:
+        return None
+
+
 class _Energy:
     """一次加载，供 energy_day 和 kcal 趋势逐日计算。"""
 
@@ -222,7 +232,7 @@ class _Energy:
             "avg_deficit": avg,
             "complete_days": len(defs),
             "days": days,
-            "eta": None if days is None else (today + timedelta(days=days)).isoformat(),
+            "eta": _eta_date(today, days),
             "reason": reason,
         }
 
