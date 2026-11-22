@@ -168,6 +168,38 @@ API：PUT `/api/goal` 可选 `eat_back_pct`（0/25/50/75/100，其他 422；省�
 - `/api/trends?metric=health`：`[{week_start, total, sleep, exercise, parts: {sleep_enough, sleep_regular, strain_fit, volume}}]`
 - `/api/today` 的 `strain` 增加 `load_ratio`（可为 null）
 
+### PR B 实现约定（2026-11-23，Lead 补充，测试依赖这些接口）
+`garmin_recovery/metrics/health.py`（纯函数，docstring 写公式）：
+```python
+def sleep_enough_score(slept_hours: Sequence[float | None], need_hours: Sequence[float | None]) -> float | None
+    # 30 × 平均(min(1, 睡眠 ÷ 需求))，只取两者都有值的晚上；这样的晚上 < 4 → None
+def sleep_regular_score(onset_minutes: Sequence[float | None]) -> float | None
+    # 入睡时间用"距当地 12:00 的分钟数"（23:00 → 660，次日 01:00 → 780，避免跨午夜）
+    # 总体标准差 ≤ 30 → 20 分，≥ 90 → 0 分，中间线性；有值 < 4 → None
+def strain_fit(strain: float | None, target: tuple[float, float] | None) -> float | None
+    # 任一为 None → None；区间内 1；低于下限 max(0, 负荷 ÷ 低)；高于上限 max(0.5, 1 − (负荷 − 高) ÷ 6)
+def strain_fit_score(fits: Sequence[float | None]) -> float | None   # 30 × 平均（忽略 None）；有值 < 1 → None
+def equivalent_minutes(zone_seconds: Mapping[int, float]) -> float  # (2、3 区秒数 + 2 × 4、5 区秒数) ÷ 60
+def volume_score(equiv_minutes: float) -> float                     # 20 × min(1, 分钟 ÷ 150)
+def health_score(sleep_enough: float | None, sleep_regular: float | None,
+                 strain_fit: float | None, volume: float | None) -> dict
+    # {total, sleep, exercise, parts: {sleep_enough, sleep_regular, strain_fit, volume}}
+    # sleep = 两项之和（任一 None → None）；exercise 同理；total = 两部分之和（任一 None → None）；数值保留 1 位小数
+def load_ratio(last7: Sequence[float | None], last28: Sequence[float | None]) -> float | None
+    # 7 天平均 ÷ 28 天平均（都忽略 None）；28 天有值 < 14、7 天没有值、28 天平均为 0 → None；保留 2 位小数
+```
+`garmin_recovery/report/health.py`：
+- `week_health(store, account_id, days: Sequence[date], *, base_sleep_hours=7.5) -> dict`：对给定的日子算 `health_score`，另加 `days_with_sleep`、`days_with_strain`
+  - 某天 d 的睡眠 = d 的 `daily_sleep.total_s`；需求 = 以 d−1 为"今天"算的睡眠需求（与 daily_summary 里睡眠表现用的相同）；入睡 = `start_utc` 换成账号时区
+  - 某天 d 的负荷与建议区间 = daily_summary(d) 的 `strain.score` 和 `strain_target`
+  - 运动量 = 这些日子里（按 activity.day）所有运动的 `activity_hr_zone` 秒数
+  - 数据不足：有睡眠的日子 < 4 → 睡眠两项 None；有负荷的日子 < 4 → 锻炼两项 None
+- `health_trend(store, account_id, start: date, end: date, today: date, *, base_sleep_hours=7.5) -> dict`：
+  `{points: [{week_start, total, sleep, exercise, parts}]}`，按自然周（周一开始），包含 start 所在的周到 end 所在的周；每周只用 < today 的日子
+- `load_ratio_for(store, account_id, today: date) -> float | None`：today 之前 7 天 / 28 天的负荷
+- API：`/api/trends?metric=health&days=7|30|90`（`{metric, days, points}`）；`/api/today` 的 `strain` 增加 `load_ratio`
+- 界面：趋势页图表"健康分"（按周柱状，点按显示两部分和四小项）；今日页负荷卡片在 `load_ratio > 1.5` 时显示提醒
+
 ### PR B 验收标准
 - [ ] 四个小项各自的公式与边界（满分、0 分、线性中间值、跨午夜入睡时间）
 - [ ] 负荷达标：区间内 1、低于下限按比例、高于上限最低 0.5、没有建议区间的日子不计入
