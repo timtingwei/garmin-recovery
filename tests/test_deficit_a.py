@@ -4,14 +4,13 @@
 界面（环、卡片顺序、"我的"页、算法说明页内容）由 Lead 用 Playwright 冒烟测试，这里只测
 算法说明静态页能打开。
 
-测试暂用的假设（规格没有写死，见 PR 描述「规格缺口」）：
-- 吃回比例 eat_back_pct 是 0–100 的整数，加成 = 比例 ÷ 100 × X
-- eat_back_kcal = 比例 × X；extra_exercise_kcal = X
-- 今日 / 过去的区分由 /api/today 的"账号今天"决定，所以 EnergyDay 的今天公式通过 API 测
-- 过去的日子没有消耗数据时 projected_burn / deficit_today / remaining_deficit /
-  steps_equiv / walk_minutes 都是 None
-- goal_reached 时 days = 0，eta = 今天
-- /api/trends?metric=eta 的返回形状与其他趋势相同：{metric, days, points: [{day, value}]}
+规格缺口按「PR A 规格缺口决议（2026-11-22）」：
+- 决议 1：吃回对所有日子生效；决议 2：energy_day(…, *, today=None)，day == today 按今天算
+- 决议 3：extra_exercise_kcal = X，eat_back_kcal = 比例 ÷ 100 × X
+- 决议 4：过去的日子没有消耗数据时 projected_burn 等相关字段（含步数、分钟）为 None
+- 决议 5：今天没有 14 天消耗历史时的 None 规则；决议 6：goal_reached → days 0、eta 今天
+- 决议 7：/api/trends?metric=eta → {metric, days, points}，没有 summary；决议 8：null → 422
+- 决议 9：/algorithms.html；决议 10：no_goal 时 history 30 项；决议 12：kcal ≤ 0 → (0, 0)
 """
 
 from __future__ import annotations
@@ -216,6 +215,9 @@ def test_projected_burn(
         (300.0, 0.05, (6000, 60)),
         (1.0, 0.075, (14, 1)),
         (0.0, 0.075, (0, 0)),
+        (0.0, None, (0, 0)),
+        (-5.0, 0.075, (0, 0)),  # 决议 12：kcal ≤ 0 → (0, 0)
+        (-100.0, None, (0, 0)),
         (250.0, None, (6250, 63)),  # 没有数据：0.04 kcal/步
         (250.0, 0.0, (6250, 63)),
         (250.0, -0.1, (6250, 63)),
@@ -516,9 +518,9 @@ def test_api_goal_eat_back_accepted(dw: DeficitWorld, pct: int) -> None:
     assert e["suggested_kcal"] == round(1950 + A_X * pct / 100)
 
 
-@pytest.mark.parametrize("pct", [10, 33, 101, -25, 150, 12.5, 49.9])
-def test_api_goal_eat_back_invalid_422(dw: DeficitWorld, pct: float) -> None:
-    """验收：只接受 0/25/50/75/100，其他 422，并且什么都不修改。"""
+@pytest.mark.parametrize("pct", [10, 33, 101, -25, 150, 12.5, 49.9, None])
+def test_api_goal_eat_back_invalid_422(dw: DeficitWorld, pct: float | None) -> None:
+    """验收：只接受 0/25/50/75/100，其他 422（决议 8：显式 null 也是 422），什么都不修改。"""
     c = dw.alice()
     assert put_goal(c, target_kg=65.0, eat_back_pct=75).status_code == 200
     r = put_goal(c, target_kg=60.0, weekly_rate_kg=0.25, eat_back_pct=pct)
@@ -662,6 +664,7 @@ def test_weight_progress_goal_reached(dw: DeficitWorld, target: float) -> None:
     wp = progress(dw)
     assert wp["reason"] == "goal_reached"
     assert wp["days"] == 0
+    assert str(wp["eta"]) == D.isoformat()  # 决议 6
     assert wp["remaining_kg"] == pytest.approx(TREND - target)
 
 
@@ -857,6 +860,8 @@ def test_api_today_weight_progress_reasons(dw: DeficitWorld, setup: str, reason:
     wp = today_json(dw.alice())["weight_progress"]
     assert wp["reason"] == reason
     assert wp["days"] == (0 if reason == "goal_reached" else None)
+    assert wp["eta"] == (D.isoformat() if reason == "goal_reached" else None)
+    assert len(wp["history"]) == 30  # 决议 10
 
 
 def test_api_today_weight_progress_isolation(dw: DeficitWorld) -> None:
@@ -889,6 +894,7 @@ def test_api_trends_eta_shape(dw: DeficitWorld, days: int) -> None:
     body = r.json()
     assert body["metric"] == "eta"
     assert body["days"] == days
+    assert "summary" not in body  # 决议 7
     assert [p["day"] for p in body["points"]] == [d.isoformat() for d in window(D, days)]
     assert [p["value"] for p in body["points"]] == [
         ref_days(PROGRESS_INTAKES, i) for i in range(days - 1, -1, -1)
@@ -926,10 +932,104 @@ def test_api_trends_eta_requires_login(dw: DeficitWorld) -> None:
 
 
 def test_algorithms_page_served(dw: DeficitWorld) -> None:
-    c = dw.alice()
-    responses = [c.get(p) for p in ("/algorithms.html", "/static/algorithms.html")]
-    ok = [r for r in responses if r.status_code == 200]
-    assert ok, [r.status_code for r in responses]
-    text = ok[0].text
+    """决议 9：地址是 /algorithms.html（与首页同级）。"""
+    r = dw.alice().get("/algorithms.html")
+    assert r.status_code == 200, r.status_code
+    assert r.headers["content-type"].startswith("text/html")
+    text = r.text
     assert "恢复" in text
     assert "吃回" in text
+
+
+# ================================================================ 决议 1：过去日子的吃回
+
+
+def ref_past_suggestion_a_y() -> tuple[float, float, int]:
+    """A 在 D−1：B = D−15 … D−2 里有消耗的 13 天（不含 D−10）= 2500；
+    Ē = (D−5 的 700 + D−15 的 5000) ÷ 13；E = 600 → X、50% 吃回、建议摄入。"""
+    ebar = (700 + 5000) / 13
+    x = max(0.0, 600 - ebar)
+    return x, x / 2, round(A_B - TARGET_D + x / 2)
+
+
+def test_past_day_suggestion_includes_eat_back(dw: DeficitWorld) -> None:
+    """决议 1：吃回对所有日子生效，按当天的运动计算。"""
+    x, bonus, suggested = ref_past_suggestion_a_y()
+    e = energy_json(dw, dw.alice(), ago(1))
+    assert e["extra_exercise_kcal"] == pytest.approx(x)
+    assert e["eat_back_kcal"] == pytest.approx(bonus)
+    assert e["suggested_kcal"] == suggested
+    ed = R().energy_day(dw.store, dw.a, ago(1))
+    assert ed.suggested_kcal == suggested
+    assert ed.eat_back_kcal == pytest.approx(bonus)
+
+
+def test_past_day_suggestion_eat_back_pct(dw: DeficitWorld) -> None:
+    x, _, _ = ref_past_suggestion_a_y()
+    c = dw.alice()
+    assert put_goal(c, eat_back_pct=0).status_code == 200
+    assert energy_json(dw, c, ago(1))["suggested_kcal"] == 1950
+    assert put_goal(c, eat_back_pct=100).status_code == 200
+    e = energy_json(dw, c, ago(1))
+    assert e["eat_back_kcal"] == pytest.approx(x)
+    assert e["suggested_kcal"] == round(A_B - TARGET_D + x)
+
+
+# ================================================================ 决议 2：energy_day 的 today 参数
+
+
+def test_energy_day_today_keyword_only() -> None:
+    p = inspect.signature(R().energy_day).parameters["today"]
+    assert p.kind is inspect.Parameter.KEYWORD_ONLY
+    assert p.default is None
+
+
+def test_energy_day_today_vs_past(dw: DeficitWorld) -> None:
+    """day == today：P = max(截至目前, k × (B − Ē) + E)；today 为 None 或不同：P = k × 全天消耗。"""
+    dw.ns.add_log(dw.a, D, "lunch", "x", 2600.0)
+    now = R().energy_day(dw.store, dw.a, D, today=D)
+    assert now.projected_burn == pytest.approx(2900)
+    assert now.deficit_today == pytest.approx(300)
+    assert now.remaining_deficit == pytest.approx(250)
+    assert (now.steps_equiv, now.walk_minutes) == steps_for(250, A_PER_STEP)
+    for past in (
+        R().energy_day(dw.store, dw.a, D),
+        R().energy_day(dw.store, dw.a, D, today=None),
+        R().energy_day(dw.store, dw.a, D, today=D + timedelta(days=1)),
+    ):
+        assert past.projected_burn == pytest.approx(A_BURN_TODAY)  # k = 1 × 1200
+        assert past.deficit_today == pytest.approx(1200 - 2600)
+        assert past.remaining_deficit == pytest.approx(550 + 1400)
+    # 吃回两种情况都一样（决议 1）
+    assert now.eat_back_kcal == pytest.approx(A_X / 2)
+    assert now.suggested_kcal == 2150
+
+
+# ================================================================ 决议 5：今天没有 14 天消耗历史
+
+
+def test_today_without_burn_history() -> None:
+    """建议摄入 None、目标缺口照常、Ē 无法计算 → X 和吃回 None；P = 截至目前的消耗。"""
+    w = DeficitWorld(energy=False)
+    w.store.upsert(w.a, [stats(D, 1300), act("t", D, TZ_A, 8, 400)])
+    w.ns.add_log(w.a, D, "lunch", "x", 1000.0)
+    e = energy_json(w, w.alice())
+    assert e["suggested_kcal"] is None
+    assert e["target_deficit"] == pytest.approx(TARGET_D)
+    assert e["extra_exercise_kcal"] is None
+    assert e["eat_back_kcal"] is None
+    assert e["projected_burn"] == pytest.approx(1300)
+    assert e["deficit_today"] == pytest.approx(300)
+    assert e["remaining_deficit"] == pytest.approx(250)
+    assert (e["steps_equiv"], e["walk_minutes"]) == (6250, 63)  # 也没有步数历史：0.04
+
+
+def test_today_without_burn_history_or_today_stats() -> None:
+    w = DeficitWorld(energy=False)
+    w.store.upsert(w.a, [act("t", D, TZ_A, 8, 400)])
+    e = energy_json(w, w.alice())
+    assert e["suggested_kcal"] is None
+    assert e["target_deficit"] == pytest.approx(TARGET_D)
+    for key in ("extra_exercise_kcal", "eat_back_kcal", "projected_burn", "deficit_today",
+                "remaining_deficit", "steps_equiv", "walk_minutes"):  # fmt: skip
+        assert e[key] is None, key
