@@ -44,7 +44,7 @@ export function bars(points, min, max, ticks, color, fmt, tip = defaultTip) {
   points.forEach((p, i) => {
     if (p.value == null) return;
     const v = Math.max(min, Math.min(max, p.value)), y = yAt(v, min, max);
-    const c = typeof color === "function" ? color(p.value) : color;
+    const c = typeof color === "function" ? color(p.value, p) : color;
     s += `<rect x="${xAt(i, n) - bw / 2}" y="${y}" width="${bw}" height="${yAt(min, min, max) - y}" rx="${Math.min(3, bw / 2)}" fill="${c}"/>`;
   });
   return svg(s + xLabels(points) + hits(points, tip));

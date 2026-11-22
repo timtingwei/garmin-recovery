@@ -108,6 +108,7 @@ export function render(state, t) {
     </section>
     <section class="card" id="d-strain">
       <h2>负荷与今日运动</h2>
+      ${st.load_ratio > 1.5 ? `<p class="reason" style="color:var(--warn)">最近 7 天加量较猛（负荷比 ${st.load_ratio}），注意恢复</p>` : ""}
       ${st.score == null ? `<p class="reason">${REASON[st.reason] || "暂无数据"}</p>` : `
       <div class="row"><span><span class="big">${st.score}</span> <span class="sub">/ 21</span></span>${target ? `<span class="pill ${zc}">今日建议 ${target[0]}–${target[1]}</span>` : ""}</div>
       <div class="meter" style="margin:10px 0 4px"><i style="width:${st.score / 21 * 100}%;background:var(--strain)"></i>${target ? `<span class="target" style="left:${target[0] / 21 * 100}%;width:${(target[1] - target[0]) / 21 * 100}%"></span>` : ""}</div>
