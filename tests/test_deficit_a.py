@@ -928,6 +928,56 @@ def test_api_trends_eta_requires_login(dw: DeficitWorld) -> None:
     assert r.status_code == 401
 
 
+# ======================================================== 极小缺口：预计日期超出范围（Codex PR 29）
+
+TINY_INTAKE = 2499.99  # 缺口 0.01 → 约 385 万天，today + days 超出 date 范围
+
+
+def setup_tiny_deficit(dw: DeficitWorld) -> None:
+    """趋势 75、目标 70、完整日消耗 2500、摄入 2499.99。"""
+    setup_progress(dw, {i: TINY_INTAKE for i in PROGRESS_INTAKES})
+    dw.ns.set_goal(dw.a, 70.0, 0.5)
+
+
+def test_weight_progress_tiny_deficit_eta_none(dw: DeficitWorld) -> None:
+    setup_tiny_deficit(dw)
+    wp = progress(dw)
+    assert wp["avg_deficit"] == pytest.approx(0.01)
+    assert wp["reason"] is None
+    days = wp["days"]
+    assert isinstance(days, int)
+    assert days > (date.max - D).days  # 确实不可表示
+    assert days == pytest.approx(5.0 * KCAL_PER_KG / 0.01, rel=1e-3)
+    assert wp["eta"] is None
+    hist = wp["history"]
+    assert len(hist) == 30
+    assert hist[-1]["days"] == days
+
+
+def test_eta_trend_tiny_deficit(dw: DeficitWorld) -> None:
+    setup_tiny_deficit(dw)
+    pts = R().eta_trend(dw.store, dw.a, ago(29), D)["points"]
+    assert len(pts) == 30
+    assert pts[-1]["value"] == progress(dw)["days"]
+
+
+def test_api_today_tiny_deficit_200(dw: DeficitWorld) -> None:
+    setup_tiny_deficit(dw)
+    wp = today_json(dw.alice())["weight_progress"]
+    assert wp["eta"] is None
+    assert wp["days"] > (date.max - D).days
+    assert len(wp["history"]) == 30
+
+
+def test_api_trends_eta_tiny_deficit_200(dw: DeficitWorld) -> None:
+    setup_tiny_deficit(dw)
+    r = dw.alice().get("/api/trends", params={"metric": "eta", "days": 30})
+    assert r.status_code == 200, r.text
+    pts = r.json()["points"]
+    assert len(pts) == 30
+    assert pts[-1]["value"] > (date.max - D).days
+
+
 # ================================================================ 算法说明页（静态）
 
 
