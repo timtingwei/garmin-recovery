@@ -56,13 +56,16 @@ export function render(state, data) {
         const last = [...p].reverse().find((x) => x.value != null);
         stats = [["最新", last ? last.value + " 天" : "—"], ["区间内最少", Math.min(...vals) + " 天"], ["区间内最多", Math.max(...vals) + " 天"]]; break; }
       case "health": { title = "每周健康习惯分（睡眠 50 + 锻炼 50）";
-        const pts = p.map((w) => ({ ...w, day: w.week_start, value: w.total }));
+        // 总分为空但有一部分有效时（另一部分数据不足），柱高 = 那一部分，灰色显示（Codex PR 31）
+        const pts = p.map((w) => ({ ...w, day: w.week_start, partial: w.total == null, value: w.total ?? w.sleep ?? w.exercise }));
         const f = (v) => (v == null ? "—" : v);
-        body = bars(pts, 0, 100, [0, 25, 50, 75, 100], (v) => css(v >= 70 ? "--good" : v >= 50 ? "--warn" : "--bad"), undefined,
-          (v, w) => `起的一周 ${f(v)} 分 · 睡眠 ${f(w.sleep)}（睡够 ${f(w.parts.sleep_enough)} 规律 ${f(w.parts.sleep_regular)}）· 锻炼 ${f(w.exercise)}（负荷达标 ${f(w.parts.strain_fit)} 运动量 ${f(w.parts.volume)}）`)
-          + '<div class="legend" style="margin-top:8px"><span>柱 = 一周总分，点按看四个小项</span><span>本周只算到昨天；数据少于 4 天不打分</span></div>';
-        const last = [...p].reverse().find((w) => w.total != null);
-        stats = last ? [["最近一周", last.total + " 分"], ["睡眠", f(last.sleep) + " / 50"], ["锻炼", f(last.exercise) + " / 50"], ["睡够了", f(last.parts.sleep_enough) + " / 30"], ["规律", f(last.parts.sleep_regular) + " / 20"], ["负荷达标", f(last.parts.strain_fit) + " / 30"], ["运动量", f(last.parts.volume) + " / 20"]] : [];
+        const sleepTxt = (w) => w.sleep == null ? "睡眠数据不足" : `睡眠 ${w.sleep}（睡够 ${f(w.parts.sleep_enough)} 规律 ${f(w.parts.sleep_regular)}）`;
+        const exTxt = (w) => w.exercise == null ? "锻炼数据不足" : `锻炼 ${w.exercise}（负荷达标 ${f(w.parts.strain_fit)} 运动量 ${f(w.parts.volume)}）`;
+        body = bars(pts, 0, 100, [0, 25, 50, 75, 100], (v, w) => css(w.partial ? "--burn" : v >= 70 ? "--good" : v >= 50 ? "--warn" : "--bad"), undefined,
+          (v, w) => `起的一周 ${w.partial ? "总分不足" : v + " 分"} · ${sleepTxt(w)} · ${exTxt(w)}`)
+          + '<div class="legend" style="margin-top:8px"><span>柱 = 一周总分，点按看四个小项</span><span>灰色 = 只有一部分数据够打分</span><span>本周只算到昨天；数据少于 4 天不打分</span></div>';
+        const last = [...p].reverse().find((w) => w.sleep != null || w.exercise != null);
+        stats = last ? [["最近一周", last.total == null ? "数据不足" : last.total + " 分"], ["睡眠", f(last.sleep) + " / 50"], ["锻炼", f(last.exercise) + " / 50"], ["睡够了", f(last.parts.sleep_enough) + " / 30"], ["规律", f(last.parts.sleep_regular) + " / 20"], ["负荷达标", f(last.parts.strain_fit) + " / 30"], ["运动量", f(last.parts.volume) + " / 20"]] : [];
         break; }
       case "activity_days": title = "运动日历：每格显示时长和消耗"; body = calendar(p, range);
         stats = [["运动天数", `${s.active_days} / ${range} 天`], ["总时长", hm(s.total_duration_s / 3600)], ["总消耗", s.total_kcal.toLocaleString() + " kcal"], ["每周平均", f1(s.avg_active_days_per_week) + " 天"]]; break;
