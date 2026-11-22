@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>算法说明</title>
+<style>
+:root { --bg: #f3f5f6; --surface: #ffffff; --line: #d6dee2; --fg: #16232b; --muted: #5f707a; --accent: #1f6f8b; --code: #e9eef0 }
+@media (prefers-color-scheme: dark) { :root { --bg: #0f171c; --surface: #172229; --line: #2a3a43; --fg: #e6eef1; --muted: #8fa2ac; --accent: #5cb3cf; --code: #1f2d35; color-scheme: dark } }
+* { box-sizing: border-box }
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; font-size: 15px; line-height: 1.7 }
+main { max-width: 760px; margin: 0 auto; padding: max(16px, env(safe-area-inset-top, 0px)) 16px 48px }
+h1 { font-size: 24px; margin: 8px 0 4px }
+h2 { font-size: 18px; margin: 0 0 8px }
+section { background: var(--surface); border-radius: 14px; padding: 16px; margin-top: 12px }
+p, li { margin: 6px 0 }
+ul { padding-left: 20px; margin: 6px 0 }
+.f { background: var(--code); border-radius: 10px; padding: 10px 12px; font-family: ui-monospace, Menlo, monospace; font-size: 13px; white-space: pre-wrap; overflow-x: auto; margin: 8px 0 }
+.eg { color: var(--muted); font-size: 14px }
+.toc { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 14px }
+a { color: var(--accent) }
+.back { display: inline-block; margin-top: 4px; font-size: 14px }
+</style>
+</head>
+<body>
+<main>
+<a class="back" href="/#me">← 返回</a>
+<h1>算法说明</h1>
+<p class="eg">每个数字是怎么算出来的。所有指标都只用你自己的数据，和你自己的过去比，不和别人比。</p>
+<nav class="toc" aria-label="目录">
+  <a href="#recovery">恢复</a><a href="#strain">负荷</a><a href="#sleep">睡眠需求</a>
+  <a href="#intake">建议摄入</a><a href="#deficit">今日缺口</a><a href="#eatback">吃回</a>
+  <a href="#eta">预计达成天数</a><a href="#k">校准系数 k</a>
+</nav>
+
+<section id="recovery">
+<h2>恢复（0–100%）</h2>
+<p>早上的身体状态：昨晚的身体放松、修复得怎么样。由三项组成：</p>
+<ul>
+  <li><b>夜间 HRV（占 60%）</b>：和你过去 30 天的水平比，高于平时加分，低于平时扣分。HRV 能反映训练、疲劳、生病前兆、喝酒、压力等几乎所有压力源，所以权重最大。</li>
+  <li><b>静息心率（占 25%）</b>：比平时低加分，比平时高扣分。</li>
+  <li><b>睡眠（占 15%）</b>：昨晚睡的时长 ÷ 昨晚需要的睡眠。注意不是 Garmin 的睡眠分数。</li>
+</ul>
+<div class="f">综合 = 0.60 × HRV偏离 − 0.25 × 静息心率偏离 + 0.15 × 睡眠项
+恢复 = 把综合值换算成 1–99%（0 对应 50%）</div>
+<p>绿色 67% 以上，黄色 34–66%，红色 33% 以下。需要至少 14 天 HRV 数据才开始计算。</p>
+<p class="eg">例：HRV 53（平时 48–57）、静息心率 49（平时 49–55）、睡了 7.1 小时（需要 7.8）→ HRV 略高、心率偏低都在加分，恢复 66%。</p>
+</section>
+
+<section id="strain">
+<h2>负荷（0–21）</h2>
+<p>今天身体承受了多少心血管负荷，用全天每分钟的心率计算（Banister TRIMP）。心率越接近最大心率、持续越久，负荷越高；日常走动（心率储备不到 40%）不计入。</p>
+<p><b>今日建议负荷</b>按早上的恢复给出：绿 14–18、黄 10–14、红 5–10。</p>
+</section>
+
+<section id="sleep">
+<h2>睡眠需求</h2>
+<div class="f">今晚需要 = 基础需求（默认 7.5 小时，可在"我的"修改）
+         + 负荷加成（今天负荷超过 10 的部分，最多 +45 分钟）
+         + 睡眠债（最近 3 晚少睡的 1/3，最多 +1 小时）</div>
+</section>
+
+<section id="intake">
+<h2>建议摄入</h2>
+<div class="f">目标缺口 = 每周减重目标 × 7700 ÷ 7
+建议摄入 = k × 平时消耗 − 目标缺口 + 吃回比例 × 额外运动</div>
+<ul>
+  <li><b>7700</b>：减 1 kg 体重大约需要 7700 kcal 的缺口。每周 0.5 kg → 每天缺口 550。</li>
+  <li><b>平时消耗</b>：过去 14 天 Garmin 全天消耗的平均（已经包含平时的运动）。</li>
+  <li><b>k</b>：校准系数，见最后一节。</li>
+  <li><b>安全下限</b>：女性不低于 1200，其他不低于 1500。</li>
+</ul>
+</section>
+
+<section id="deficit">
+<h2>今日缺口</h2>
+<div class="f">今日缺口 = 预计全天消耗 − 已吃
+还差     = 目标缺口 − 今日缺口（完成后为 0）</div>
+<p><b>预计全天消耗</b>：白天 Garmin 的消耗只算到当前时刻，所以今天按"平时不含运动的消耗 + 今天的运动消耗"估算；如果 Garmin 已经记录的更多，就用 Garmin 的。过去的日子直接用当天全天消耗。</p>
+<p><b>完成"还差"的两种方式</b>：少吃这么多，或多走路。步数按你自己最近 14 天"活动消耗 ÷ 步数"换算（没有数据时按每步 0.04 kcal），分钟数按每分钟 100 步。</p>
+<p>每天的目标都是重新开始的，昨天没完成不影响今天。</p>
+</section>
+
+<section id="eatback">
+<h2>运动消耗吃回比例</h2>
+<p>平时的运动已经算在建议摄入里了。只有今天的运动<b>比平时多</b>的部分（额外运动），才允许按比例多吃。</p>
+<div class="f">额外运动 = 今天运动消耗 − 过去 14 天平均运动消耗（不会小于 0）
+今天可多吃 = 额外运动 × 吃回比例</div>
+<p class="eg">例：今天跑步比平时多消耗 400，吃回比例 50% → 今天可以多吃 200。</p>
+<p>为什么不全部吃回：手表的运动消耗通常偏高 20–30%，吃回一半基本还能保住缺口。比例可以在"我的 → 减重目标"里改（0 / 25 / 50 / 75 / 100%）。</p>
+</section>
+
+<section id="eta">
+<h2>预计达成天数</h2>
+<div class="f">还差的体重 = 今天的趋势体重 − 目标体重
+平均缺口   = 今天之前 30 天里记录完整的日子，(k × 全天消耗 − 摄入) 的平均
+预计天数   = 还差的体重 × 7700 ÷ 平均缺口</div>
+<ul>
+  <li><b>趋势体重</b>：称重的指数移动平均（约等于最近 7 天平均），过滤掉每天的水分波动。</li>
+  <li><b>不算今天</b>：今天还没结束。今天努力了，明天这个数字就会减少；偷懒了，明天就会增加。"比昨天 ↓3 天"就是这个变化。</li>
+  <li>记录完整的日子少于 7 天时不显示；平均缺口 ≤ 0 时显示"按最近节奏体重不会下降"。</li>
+  <li>"这天没记全"的日子和没有手表数据的日子不计入。</li>
+</ul>
+<p class="eg">例：还差 4.3 kg，最近平均缺口 350 → 4.3 × 7700 ÷ 350 ≈ 95 天。</p>
+</section>
+
+<section id="k">
+<h2>校准系数 k</h2>
+<p>Garmin 估算的消耗不一定准。系统用你最近 28 天里连续记录完整的一段（至少 14 天），比较"实际吃了多少、体重实际变了多少"，反推出真实消耗：</p>
+<div class="f">实际消耗 = (这段时间总摄入 − 体重变化 × 7700) ÷ 天数
+k = 实际消耗 ÷ Garmin 估算的平均消耗（限制在 0.8–1.2）</div>
+<p>记录不够时 k = 1，也就是完全相信 Garmin。记得越完整，建议越准。</p>
+</section>
+</main>
+</body>
+</html>

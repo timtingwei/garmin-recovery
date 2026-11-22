@@ -10,6 +10,8 @@ from garmin_recovery.storage.db import Store
 
 MEALS = ("breakfast", "lunch", "dinner", "snack")
 DEFAULT_WEEKLY_RATE = 0.5
+DEFAULT_EAT_BACK_PCT = 50
+EAT_BACK_CHOICES = (0, 25, 50, 75, 100)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS food_item (
@@ -28,7 +30,8 @@ CREATE TABLE IF NOT EXISTS manual_weigh_in (
     id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL, ts_utc TEXT NOT NULL,
     weight_kg REAL NOT NULL, body_fat_pct REAL, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS weight_goal (
-    account_id INTEGER PRIMARY KEY, target_kg REAL, weekly_rate_kg REAL NOT NULL, start_day TEXT);
+    account_id INTEGER PRIMARY KEY, target_kg REAL, weekly_rate_kg REAL NOT NULL, start_day TEXT,
+    eat_back_pct INTEGER NOT NULL DEFAULT 50);
 """
 LOG_COLS = (
     "id",
@@ -66,6 +69,12 @@ class NutritionStore:
     def __init__(self, store: Store) -> None:
         self.db = store.db
         self.db.executescript(SCHEMA)
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(weight_goal)")}
+        if "eat_back_pct" not in cols:  # 旧库升级（deficit-health PR A）
+            with self.db:
+                self.db.execute(
+                    "ALTER TABLE weight_goal ADD COLUMN eat_back_pct INTEGER NOT NULL DEFAULT 50"
+                )
 
     # ------------------------------------------------------------ 饮食记录
     def add_log(
@@ -240,15 +249,33 @@ class NutritionStore:
 
     def get_goal(self, account_id: int) -> dict[str, Any]:
         row = self.db.execute(
-            "SELECT target_kg, weekly_rate_kg FROM weight_goal WHERE account_id = ?", (account_id,)
+            "SELECT target_kg, weekly_rate_kg, eat_back_pct FROM weight_goal WHERE account_id = ?",
+            (account_id,),
         ).fetchone()
-        return dict(row) if row else {"target_kg": None, "weekly_rate_kg": DEFAULT_WEEKLY_RATE}
+        if row:
+            return dict(row)
+        return {
+            "target_kg": None,
+            "weekly_rate_kg": DEFAULT_WEEKLY_RATE,
+            "eat_back_pct": DEFAULT_EAT_BACK_PCT,
+        }
 
-    def set_goal(self, account_id: int, target_kg: float | None, weekly_rate_kg: float) -> None:
+    def set_goal(
+        self,
+        account_id: int,
+        target_kg: float | None,
+        weekly_rate_kg: float,
+        eat_back_pct: int | None = None,
+    ) -> None:
+        """保存减重目标。eat_back_pct 为 None 时不修改（新建时为 50）。"""
+        if eat_back_pct is not None and eat_back_pct not in EAT_BACK_CHOICES:
+            raise ValueError("eat_back_pct must be one of 0, 25, 50, 75, 100")
         with self.db:
             self.db.execute(
-                "INSERT INTO weight_goal (account_id, target_kg, weekly_rate_kg, start_day) "
-                "VALUES (?, ?, ?, ?) ON CONFLICT (account_id) DO UPDATE SET "
-                "target_kg = excluded.target_kg, weekly_rate_kg = excluded.weekly_rate_kg",
-                (account_id, target_kg, weekly_rate_kg, date.today().isoformat()),
-            )
+                "INSERT INTO weight_goal (account_id, target_kg, weekly_rate_kg, start_day, "
+                "eat_back_pct) VALUES (?, ?, ?, ?, ?) ON CONFLICT (account_id) DO UPDATE SET "
+                "target_kg = excluded.target_kg, weekly_rate_kg = excluded.weekly_rate_kg, "
+                "eat_back_pct = COALESCE(?, weight_goal.eat_back_pct)",
+                (account_id, target_kg, weekly_rate_kg, date.today().isoformat(),
+                 DEFAULT_EAT_BACK_PCT if eat_back_pct is None else eat_back_pct, eat_back_pct),
+            )  # fmt: skip

@@ -31,7 +31,13 @@ from garmin_recovery.ingest.source import AuthExpired
 from garmin_recovery.jobs import EMPTY_BACKFILL, SyncManager
 from garmin_recovery.nutrition.store import NutritionStore
 from garmin_recovery.report.daily import daily_summary
-from garmin_recovery.report.energy import energy_day, kcal_trend, weight_trend
+from garmin_recovery.report.energy import (
+    energy_day,
+    eta_trend,
+    kcal_trend,
+    weight_progress,
+    weight_trend,
+)
 from garmin_recovery.scheduler import DEFAULT_TIMES, next_run, parse_times
 from garmin_recovery.storage.db import Account, Store
 from garmin_recovery.sync import local_today
@@ -115,6 +121,7 @@ class GoalBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     target_kg: Annotated[float, Field(ge=20, le=300)] | None = None
     weekly_rate_kg: Annotated[float, Field(ge=0, le=1.0)]
+    eat_back_pct: Literal[0, 25, 50, 75, 100] | None = None  # 省略 = 不修改；显式 null → 422
 
 
 # ------------------------------------------------ PR B：Garmin 绑定、家庭成员、改密码
@@ -366,7 +373,8 @@ def create_app(
             store, user.account_id, day, base_sleep_hours=user.settings["base_sleep_hours"]
         )
         body: dict[str, Any] = _jsonable(summary)
-        body["energy"] = _jsonable(energy_day(store, user.account_id, day))
+        body["energy"] = _jsonable(energy_day(store, user.account_id, day, today=today_of(user)))
+        body["weight_progress"] = weight_progress(store, user.account_id, day)
         # 当天的原始值（详情卡片显示用）
         hrv = store.query(user.account_id, "daily_hrv", start=day, end=day)
         stats = store.query(user.account_id, "daily_stats", start=day, end=day)
@@ -379,11 +387,13 @@ def create_app(
     @app.get("/api/trends")
     async def trends(request: Request, metric: str | None = None, days: str | None = None) -> Any:
         user = current(request)
-        if metric in ("kcal", "weight") and days in {str(d) for d in trends_mod.DAYS}:
+        if metric in ("kcal", "weight", "eta") and days in {str(d) for d in trends_mod.DAYS}:
             day_end = today_of(user)
             start = day_end - timedelta(days=int(days) - 1)
             if metric == "kcal":
                 data = kcal_trend(store, user.account_id, start, day_end, day_end)
+            elif metric == "eta":
+                data = eta_trend(store, user.account_id, start, day_end)
             else:
                 data = weight_trend(store, user.account_id, start, day_end)
             return {"metric": metric, "days": int(days), **data}
@@ -674,7 +684,7 @@ def create_app(
     async def food(request: Request, date: str | None = None) -> Any:
         user = current(request)
         day = _parse_day(date) if date else today_of(user)
-        e = energy_day(store, user.account_id, day)
+        e = energy_day(store, user.account_id, day, today=today_of(user))
         return {
             "day": day.isoformat(),
             "logs": nutrition.logs(user.account_id, day),
@@ -772,7 +782,9 @@ def create_app(
     @app.put("/api/goal")
     async def put_goal(request: Request, body: GoalBody) -> Any:
         user = current(request)
-        nutrition.set_goal(user.account_id, body.target_kg, body.weekly_rate_kg)
+        if "eat_back_pct" in body.model_fields_set and body.eat_back_pct is None:
+            raise HTTPException(422, "eat_back_pct cannot be null")
+        nutrition.set_goal(user.account_id, body.target_kg, body.weekly_rate_kg, body.eat_back_pct)
         return nutrition.get_goal(user.account_id)
 
     # ------------------------------------------------------------ 管理员
@@ -838,6 +850,10 @@ def create_app(
     @app.get("/", include_in_schema=False)
     async def index() -> FileResponse:
         return FileResponse(STATIC / "index.html", media_type="text/html")
+
+    @app.get("/algorithms.html", include_in_schema=False)
+    async def algorithms() -> FileResponse:
+        return FileResponse(STATIC / "algorithms.html", media_type="text/html")
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     return app
