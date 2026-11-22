@@ -38,6 +38,7 @@ from garmin_recovery.report.energy import (
     weight_progress,
     weight_trend,
 )
+from garmin_recovery.report.health import health_trend, load_ratio_for
 from garmin_recovery.scheduler import DEFAULT_TIMES, next_run, parse_times
 from garmin_recovery.storage.db import Account, Store
 from garmin_recovery.sync import local_today
@@ -375,6 +376,7 @@ def create_app(
         body: dict[str, Any] = _jsonable(summary)
         body["energy"] = _jsonable(energy_day(store, user.account_id, day, today=today_of(user)))
         body["weight_progress"] = weight_progress(store, user.account_id, day)
+        body["strain"]["load_ratio"] = load_ratio_for(store, user.account_id, day)
         # 当天的原始值（详情卡片显示用）
         hrv = store.query(user.account_id, "daily_hrv", start=day, end=day)
         stats = store.query(user.account_id, "daily_stats", start=day, end=day)
@@ -387,6 +389,14 @@ def create_app(
     @app.get("/api/trends")
     async def trends(request: Request, metric: str | None = None, days: str | None = None) -> Any:
         user = current(request)
+        if metric == "health" and days in {str(d) for d in trends_mod.DAYS}:
+            day_end = today_of(user)
+            start = day_end - timedelta(days=int(days) - 1)
+            data = health_trend(
+                store, user.account_id, start, day_end, day_end,
+                base_sleep_hours=user.settings["base_sleep_hours"],
+            )  # fmt: skip
+            return {"metric": metric, "days": int(days), **data}
         if metric in ("kcal", "weight", "eta") and days in {str(d) for d in trends_mod.DAYS}:
             day_end = today_of(user)
             start = day_end - timedelta(days=int(days) - 1)

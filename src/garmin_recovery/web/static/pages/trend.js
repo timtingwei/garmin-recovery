@@ -1,7 +1,7 @@
 import { bars, css, kcal as kcalChart, line, niceRange, ticksFor, weight as weightChart } from "../charts.js";
 import { WK, hm } from "../util.js";
 
-export const CHARTS = [["recovery", "恢复"], ["hrv", "HRV"], ["rhr", "静息心率"], ["sleep", "睡眠"], ["strain", "负荷"], ["kcal", "热量缺口"], ["weight", "体重"], ["eta", "预计达成"], ["activity_days", "运动频次"]];
+export const CHARTS = [["recovery", "恢复"], ["hrv", "HRV"], ["rhr", "静息心率"], ["sleep", "睡眠"], ["strain", "负荷"], ["kcal", "热量缺口"], ["weight", "体重"], ["eta", "预计达成"], ["activity_days", "运动频次"], ["health", "健康分"]];
 const zoneColor = (v) => css(v >= 67 ? "--good" : v >= 34 ? "--warn" : "--bad");
 const f1 = (v) => v == null ? "—" : (Math.round(v * 10) / 10).toString();
 const f0 = (v) => v == null ? "—" : Math.round(v).toLocaleString();
@@ -55,6 +55,15 @@ export function render(state, data) {
         body = line(p, lo, hi, ticksFor(lo, hi), null, (v) => `约 ${v} 天`);
         const last = [...p].reverse().find((x) => x.value != null);
         stats = [["最新", last ? last.value + " 天" : "—"], ["区间内最少", Math.min(...vals) + " 天"], ["区间内最多", Math.max(...vals) + " 天"]]; break; }
+      case "health": { title = "每周健康习惯分（睡眠 50 + 锻炼 50）";
+        const pts = p.map((w) => ({ ...w, day: w.week_start, value: w.total }));
+        const f = (v) => (v == null ? "—" : v);
+        body = bars(pts, 0, 100, [0, 25, 50, 75, 100], (v) => css(v >= 70 ? "--good" : v >= 50 ? "--warn" : "--bad"), undefined,
+          (v, w) => `起的一周 ${f(v)} 分 · 睡眠 ${f(w.sleep)}（睡够 ${f(w.parts.sleep_enough)} 规律 ${f(w.parts.sleep_regular)}）· 锻炼 ${f(w.exercise)}（负荷达标 ${f(w.parts.strain_fit)} 运动量 ${f(w.parts.volume)}）`)
+          + '<div class="legend" style="margin-top:8px"><span>柱 = 一周总分，点按看四个小项</span><span>本周只算到昨天；数据少于 4 天不打分</span></div>';
+        const last = [...p].reverse().find((w) => w.total != null);
+        stats = last ? [["最近一周", last.total + " 分"], ["睡眠", f(last.sleep) + " / 50"], ["锻炼", f(last.exercise) + " / 50"], ["睡够了", f(last.parts.sleep_enough) + " / 30"], ["规律", f(last.parts.sleep_regular) + " / 20"], ["负荷达标", f(last.parts.strain_fit) + " / 30"], ["运动量", f(last.parts.volume) + " / 20"]] : [];
+        break; }
       case "activity_days": title = "运动日历：每格显示时长和消耗"; body = calendar(p, range);
         stats = [["运动天数", `${s.active_days} / ${range} 天`], ["总时长", hm(s.total_duration_s / 3600)], ["总消耗", s.total_kcal.toLocaleString() + " kcal"], ["每周平均", f1(s.avg_active_days_per_week) + " 天"]]; break;
     }

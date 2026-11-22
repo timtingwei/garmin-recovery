@@ -206,7 +206,7 @@ def load_ratio(last7: Sequence[float | None], last28: Sequence[float | None]) ->
 3. 确认：有负荷但没有建议区间的日子计入 days_with_strain，不计入 strain_fit；全都没有建议区间时 strain_fit 为 None，锻炼部分为 None
 4. 确认：锻炼部分有效但没有运动记录时，运动量 = 0
 5. 确认：只统计 2–5 区，1 区不计入
-6. health_trend：每个自然周用周一到周日中 **≤ end 且 < today** 的日子（start 之前、同一周内的日子也计入）；完全在今天之后的周照样返回，各值为 None
+6. health_trend：start 所在周到 end 所在周，每周用周一到周日中 **< today** 的日子（start 之前、end 之后但同一周内的日子也计入）；完全在今天之后的周照样返回，各值为 None
 7. 确认：`/api/trends?metric=health` 按 start = 今天 − (days − 1)、end = 今天（账号时区），使用用户设置的 base_sleep_hours；week_start 为 ISO 日期字符串
 8. `/api/today?date=X` 的 `load_ratio` = `load_ratio_for(X)`（与其他字段一致，看的是那一天）
 9. 确认：入睡分钟 = (时 × 60 + 分 − 720) mod 1440
