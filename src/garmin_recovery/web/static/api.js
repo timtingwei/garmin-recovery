@@ -8,10 +8,11 @@ async function req(method, path, body) {
     headers: body ? { "Content-Type": "application/json" } : {},
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (r.status === 401 && path !== "/api/login") throw new AuthError();
   if (!r.ok) {
     let detail = r.statusText;
     try { detail = (await r.json()).detail ?? detail; } catch (_) {}
+    // 只有会话失效才回登录页；Garmin 密码错误、当前密码错误也是 401，但要留在页面上提示
+    if (r.status === 401 && path !== "/api/login" && detail === "not_authenticated") throw new AuthError();
     const e = new Error(typeof detail === "string" ? detail : "请求失败");
     e.status = r.status;
     throw e;
@@ -31,6 +32,15 @@ export const api = {
   activity: (id) => req("GET", `/api/activities/${encodeURIComponent(id)}`),
   family: () => req("GET", "/api/family/status"),
   syncStatus: () => req("GET", "/api/sync"),
+  garmin: () => req("GET", "/api/garmin"),
+  garminLogin: (body) => req("POST", "/api/garmin/login", body),
+  garminMfa: (login_id, code) => req("POST", "/api/garmin/mfa", { login_id, code }),
+  garminTest: () => req("POST", "/api/garmin/test"),
+  backfill: (days) => req("POST", "/api/garmin/backfill", { days }),
+  backfillStatus: () => req("GET", "/api/garmin/backfill"),
+  members: () => req("GET", "/api/family/members"),
+  addMember: (body) => req("POST", "/api/family/members", body),
+  changePassword: (current_password, new_password) => req("POST", "/api/me/password", { current_password, new_password }),
   syncNow: () => req("POST", "/api/sync"),
   food: (date) => req("GET", "/api/food" + (date ? `?date=${date}` : "")),
   addLog: (body) => req("POST", "/api/food/log", body),

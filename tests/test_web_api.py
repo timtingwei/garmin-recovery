@@ -600,7 +600,16 @@ def test_login_returns_me(world: World) -> None:
 # ================================================================ 管理员
 
 
-FAMILY_KEYS = {"display_name", "region", "last_sync_at", "last_sync_error", "auth_expired"}
+# 规格 web-followup-2「PR B 规格缺口决议」7：新增 garmin_display_name、bound（仍然没有健康数据）
+FAMILY_KEYS = {
+    "display_name",
+    "region",
+    "last_sync_at",
+    "last_sync_error",
+    "auth_expired",
+    "garmin_display_name",
+    "bound",
+}
 
 
 def test_family_status_admin(world: World) -> None:

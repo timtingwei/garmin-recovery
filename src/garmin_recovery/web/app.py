@@ -5,26 +5,35 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 import logging
 import os
+import re
+import secrets
+import shutil
+import sqlite3
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 
-from garmin_recovery.jobs import SyncManager
+from garmin_recovery.ingest.garmin import default_tokenstore
+from garmin_recovery.ingest.garmin_login import GarminLogin, LoginError
+from garmin_recovery.ingest.source import AuthExpired
+from garmin_recovery.jobs import EMPTY_BACKFILL, SyncManager
 from garmin_recovery.nutrition.store import NutritionStore
 from garmin_recovery.report.daily import daily_summary
 from garmin_recovery.report.energy import energy_day, kcal_trend, weight_trend
 from garmin_recovery.scheduler import DEFAULT_TIMES, next_run, parse_times
-from garmin_recovery.storage.db import Store
+from garmin_recovery.storage.db import Account, Store
 from garmin_recovery.sync import local_today
 from garmin_recovery.web import trends as trends_mod
 from garmin_recovery.web.users import SESSION_TTL, LoginLimiter, User, UserStore
@@ -108,6 +117,120 @@ class GoalBody(BaseModel):
     weekly_rate_kg: Annotated[float, Field(ge=0, le=1.0)]
 
 
+# ------------------------------------------------ PR B：Garmin 绑定、家庭成员、改密码
+MFA_TTL = timedelta(minutes=5)
+GARMIN_LOGIN_WINDOW = timedelta(minutes=10)
+GARMIN_LOGIN_MAX = 3
+BACKFILL_CHOICES = (30, 90, 365)
+MIN_PASSWORD = 8
+USERNAME_RE = re.compile(r"[a-z0-9_]{3,32}")
+ERROR_STATUS = {
+    "invalid_credentials": 401,
+    "mfa_failed": 400,
+    "login_expired": 404,
+    "rate_limited": 429,
+    "garmin_unavailable": 503,
+    "sync_unavailable": 503,
+    "different_garmin_user": 409,
+    "identity_unverifiable": 409,
+    "garmin_user_in_use": 409,
+    "not_bound": 409,
+    "sync_running": 409,
+    "username_taken": 409,
+    "region_locked": 422,
+    "invalid_days": 422,
+    "invalid_username": 422,
+    "password_too_short": 422,
+    "invalid_display_name": 422,
+    "admin_only": 403,
+}
+
+
+def error(code: str) -> JSONResponse:
+    """错误响应只带固定代码，不透传任何原始消息。"""
+    return JSONResponse({"detail": code}, status_code=ERROR_STATUS[code])
+
+
+class GarminLoginBody(BaseModel):
+    region: Literal["cn", "global"] | None = None
+    username: Annotated[str, StringConstraints(min_length=1, max_length=200)]
+    password: Annotated[str, StringConstraints(min_length=1, max_length=200)]
+
+
+class MfaBody(BaseModel):
+    login_id: Annotated[str, StringConstraints(max_length=200)]
+    code: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20)]
+
+
+class BackfillBody(BaseModel):
+    days: int
+
+
+class MemberBody(BaseModel):
+    display_name: str
+    username: str
+    password: str
+
+
+class PasswordBody(BaseModel):
+    current_password: str
+    new_password: str
+
+
+@dataclasses.dataclass
+class PendingLogin:
+    """等待验证码的登录：只对发起的网页用户有效，5 分钟过期。state 里不含密码。"""
+
+    user_id: int
+    account_id: int
+    region: str
+    tmp: str
+    state: object
+    created: datetime
+
+
+class GarminLoginLimiter:
+    """每个网页用户 10 分钟内最多 3 次 Garmin 登录 / 验证码调用（无论成败都计数）。"""
+
+    def __init__(self, now: Callable[[], datetime]) -> None:
+        self.now = now
+        self._hits: dict[int, list[datetime]] = {}
+
+    def attempt(self, user_id: int) -> bool:
+        now = self.now()
+        hits = [t for t in self._hits.get(user_id, []) if now - t < GARMIN_LOGIN_WINDOW]
+        if len(hits) >= GARMIN_LOGIN_MAX:
+            self._hits[user_id] = hits
+            return False
+        hits.append(now)
+        self._hits[user_id] = hits
+        return True
+
+
+def tokenstore_of(acc: Account) -> str:
+    return acc.tokenstore or default_tokenstore(acc.name)
+
+
+def _utc_iso(dt: datetime) -> str:
+    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _remove_dir(path: str) -> None:
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def _replace_dir(src: str, dst: str) -> None:
+    """把临时目录里的 token 文件逐个原子替换到正式目录（Codex PR 26）。
+
+    正式目录始终存在，同步线程读到的要么是旧 token、要么是新 token；
+    进程中途被终止时只会留下临时目录，正式 token 不会丢。"""
+    Path(dst).mkdir(parents=True, exist_ok=True)
+    for f in sorted(Path(src).iterdir()):
+        if f.is_file():
+            os.replace(f, Path(dst) / f.name)
+    _remove_dir(src)
+
+
 def _jsonable(obj: Any) -> Any:
     return json.loads(json.dumps(dataclasses.asdict(obj), default=str))
 
@@ -125,11 +248,21 @@ def create_app(
     cookie_secure: bool = False,
     now: Callable[[], datetime] | None = None,
     sync_manager: SyncManager | None = None,
+    garmin_login: GarminLogin | None = None,
 ) -> FastAPI:
     clock = now or (lambda: datetime.now(UTC))
     users = UserStore(store)
     limiter = LoginLimiter(clock)
     app = FastAPI(title="garmin-recovery", docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError) -> Response:
+        """请求校验失败：只返回出错的位置和类型，不回显用户输入（可能含密码）（Codex PR 26）。"""
+        errors = [
+            {"loc": list(e.get("loc", ())), "type": e.get("type"), "msg": e.get("msg")}
+            for e in exc.errors()
+        ]
+        return JSONResponse({"detail": errors}, status_code=422)
 
     # ------------------------------------------------------------ 认证中间件
     @app.middleware("http")
@@ -325,6 +458,9 @@ def create_app(
     @app.post("/api/sync")
     async def sync_now(request: Request) -> Any:
         user = current(request)
+        acc = store.get_account_by_id(user.account_id)
+        if acc is None or acc.bound_at is None:
+            return error("not_bound")
         if sync_manager is None:
             return JSONResponse({"detail": "sync_unavailable"}, status_code=503)
         result = sync_manager.start_manual(user.account_id)
@@ -336,6 +472,188 @@ def create_app(
                 {"detail": "sync_cooldown", "cooldown_until": st["cooldown_until"]}, status_code=429
             )
         return JSONResponse({"running": True}, status_code=202)
+
+    # ------------------------------------------------------------ Garmin 绑定（PR B）
+    glimiter = GarminLoginLimiter(clock)
+    pending: dict[str, PendingLogin] = {}
+
+    def own_account(user: User) -> Account:
+        acc = store.get_account_by_id(user.account_id)
+        if acc is None:
+            raise HTTPException(404, "account_not_found")
+        return acc
+
+    def last_auth_expired(account_id: int) -> bool:
+        logs = store.query(account_id, "sync_log")
+        return bool(logs and logs[-1]["error"] == "auth_expired")
+
+    async def finish_bind(account_id: int, region: str, tmp: str) -> Response:
+        """登录完成后（token 在临时目录）：读身份 → 判定 → 替换正式 token 并保存身份。"""
+        assert garmin_login is not None
+        try:
+            ident = await asyncio.to_thread(garmin_login.identity, region, tmp)
+        except (AuthExpired, LoginError):
+            _remove_dir(tmp)
+            return error("garmin_unavailable")
+        acc = store.get_account_by_id(account_id)
+        assert acc is not None
+        verdict: str | None = None
+        owner = store.account_with_garmin_user(ident.user_id)
+        if owner is not None and owner != account_id:
+            verdict = "garmin_user_in_use"
+        elif acc.garmin_user_id is not None:
+            if acc.garmin_user_id != ident.user_id:
+                verdict = "different_garmin_user"
+        elif store.has_data(account_id):
+            raw_id = store.raw_garmin_user_id(account_id)
+            if raw_id is None:
+                verdict = "identity_unverifiable"
+            elif raw_id != ident.user_id:
+                verdict = "different_garmin_user"
+        if verdict is not None:
+            _remove_dir(tmp)
+            return error(verdict)
+        _replace_dir(tmp, tokenstore_of(acc))
+        store.set_garmin_identity(account_id, ident, _utc_iso(datetime.now(UTC)))
+        if region != acc.region:
+            store.set_region(account_id, region)
+        return JSONResponse(
+            {"status": "ok", "display_name": ident.display_name, "devices": list(ident.devices)}
+        )
+
+    @app.get("/api/garmin")
+    async def garmin_status(request: Request) -> Any:
+        acc = own_account(current(request))
+        return {
+            "bound": acc.bound_at is not None,
+            "region": acc.region,
+            "timezone": acc.timezone,
+            "display_name": acc.garmin_display_name,
+            "devices": list(acc.garmin_devices),
+            "bound_at": acc.bound_at,
+            "auth_expired": last_auth_expired(acc.id),
+            "has_data": store.has_data(acc.id),
+        }
+
+    @app.post("/api/garmin/login")
+    async def garmin_login_start(request: Request, body: GarminLoginBody) -> Response:
+        user = current(request)
+        if garmin_login is None:
+            return error("garmin_unavailable")
+        acc = own_account(user)
+        region = body.region or acc.region
+        if region != acc.region and store.has_data(acc.id):
+            return error("region_locked")
+        if not glimiter.attempt(user.id):
+            return error("rate_limited")
+        tmp = f"{tokenstore_of(acc)}.pending-{secrets.token_hex(8)}"
+        try:
+            state = await asyncio.to_thread(
+                garmin_login.login, region, body.username, body.password, tmp
+            )
+        except LoginError as e:
+            _remove_dir(tmp)
+            return error(e.code)
+        except Exception as e:  # noqa: BLE001
+            log.warning("garmin login failed: %s", type(e).__name__)
+            _remove_dir(tmp)
+            return error("garmin_unavailable")
+        if state is not None:
+            now = clock()
+            for k in [k for k, p in pending.items() if now - p.created > MFA_TTL]:
+                _remove_dir(pending.pop(k).tmp)
+            login_id = secrets.token_urlsafe(24)
+            pending[login_id] = PendingLogin(user.id, acc.id, region, tmp, state, now)
+            return JSONResponse({"status": "mfa_required", "login_id": login_id})
+        return await finish_bind(acc.id, region, tmp)
+
+    @app.post("/api/garmin/mfa")
+    async def garmin_mfa(request: Request, body: MfaBody) -> Response:
+        user = current(request)
+        if garmin_login is None:
+            return error("garmin_unavailable")
+        p = pending.get(body.login_id)
+        if p is None or p.user_id != user.id:
+            return error("login_expired")
+        if clock() - p.created > MFA_TTL:
+            _remove_dir(pending.pop(body.login_id).tmp)
+            return error("login_expired")
+        if not glimiter.attempt(user.id):
+            return error("rate_limited")
+        try:
+            await asyncio.to_thread(garmin_login.resume, p.region, p.state, body.code, p.tmp)
+        except LoginError as e:
+            if e.code != "mfa_failed":
+                pending.pop(body.login_id, None)
+                _remove_dir(p.tmp)
+            return error(e.code)
+        except Exception as e:  # noqa: BLE001
+            log.warning("garmin mfa failed: %s", type(e).__name__)
+            pending.pop(body.login_id, None)
+            _remove_dir(p.tmp)
+            return error("garmin_unavailable")
+        pending.pop(body.login_id, None)
+        return await finish_bind(p.account_id, p.region, p.tmp)
+
+    @app.post("/api/garmin/test")
+    async def garmin_test(request: Request) -> Response:
+        user = current(request)
+        if garmin_login is None:
+            return error("garmin_unavailable")
+        acc = own_account(user)
+        if acc.bound_at is None:
+            return error("not_bound")
+        try:
+            ident = await asyncio.to_thread(garmin_login.identity, acc.region, tokenstore_of(acc))
+        except AuthExpired:
+            now = _utc_iso(clock())
+            store.log_sync(acc.id, now, now, 0, 0, "auth_expired")
+            return JSONResponse({"ok": False, "reason": "auth_expired"})
+        except Exception as e:  # noqa: BLE001
+            log.warning("garmin test failed: %s", type(e).__name__)
+            return error("garmin_unavailable")
+        # 用的是本账号已保存的 token：补全昵称和设备（身份不同或已被别的账号使用时不写）
+        owner = store.account_with_garmin_user(ident.user_id)
+        if acc.garmin_user_id in (None, ident.user_id) and owner in (None, acc.id):
+            store.set_garmin_identity(acc.id, ident, acc.bound_at)
+        return JSONResponse(
+            {"ok": True, "display_name": ident.display_name, "devices": list(ident.devices)}
+        )
+
+    @app.post("/api/garmin/backfill")
+    async def garmin_backfill(request: Request, body: BackfillBody) -> Response:
+        user = current(request)
+        if body.days not in BACKFILL_CHOICES:
+            return error("invalid_days")
+        acc = own_account(user)
+        if acc.bound_at is None:
+            return error("not_bound")
+        if sync_manager is None:
+            return error("sync_unavailable")
+        if sync_manager.start_backfill(acc.id, body.days) == "running":
+            return error("sync_running")
+        return JSONResponse(sync_manager.backfill_status(acc.id), status_code=202)
+
+    @app.get("/api/garmin/backfill")
+    async def garmin_backfill_status(request: Request) -> Any:
+        user = current(request)
+        if sync_manager is None:
+            return dict(EMPTY_BACKFILL)
+        return sync_manager.backfill_status(user.account_id)
+
+    # ------------------------------------------------------------ 修改自己的密码
+    @app.post("/api/me/password")
+    async def change_password(request: Request, body: PasswordBody) -> Response:
+        user = current(request)
+        if limiter.locked(user.username):
+            return error("rate_limited")
+        if users.verify(user.username, body.current_password) is None:
+            limiter.fail(user.username)
+            return error("invalid_credentials")
+        if len(body.new_password) < MIN_PASSWORD:
+            return error("password_too_short")
+        users.change_password(user.id, body.new_password, keep_token=request.state.token)
+        return Response(status_code=204)
 
     # ------------------------------------------------------------ 饮食与体重
     nutrition = NutritionStore(store)
@@ -469,12 +787,52 @@ def create_app(
             last = logs[-1] if logs else None
             out.append({
                 "display_name": u.settings["display_name"],
+                "garmin_display_name": acc.garmin_display_name if acc else None,
+                "bound": bool(acc and acc.bound_at is not None),
                 "region": acc.region if acc else None,
                 "last_sync_at": last["finished_at"] if last else None,
                 "last_sync_error": last["error"] if last else None,
                 "auth_expired": bool(last and last["error"] == "auth_expired"),
             })  # fmt: skip
         return out
+
+    def member_json(u: User) -> dict[str, Any]:
+        acc = store.get_account_by_id(u.account_id)
+        return {
+            "display_name": u.settings["display_name"],
+            "username": u.username,
+            "is_admin": u.is_admin,
+            "bound": bool(acc and acc.bound_at is not None),
+            "region": acc.region if acc else None,
+            "garmin_display_name": acc.garmin_display_name if acc else None,
+        }
+
+    @app.get("/api/family/members")
+    async def family_members(request: Request) -> Any:
+        if not current(request).is_admin:
+            return error("admin_only")
+        return [member_json(u) for u in users.all_users()]
+
+    @app.post("/api/family/members")
+    async def add_family_member(request: Request, body: MemberBody) -> Response:
+        if not current(request).is_admin:
+            return error("admin_only")
+        if not USERNAME_RE.fullmatch(body.username):
+            return error("invalid_username")
+        if len(body.password) < MIN_PASSWORD:
+            return error("password_too_short")
+        display_name = body.display_name.strip()
+        if not 1 <= len(display_name) <= 20:
+            return error("invalid_display_name")
+        try:
+            uid = users.add_member(body.username, body.password, display_name)
+        except (ValueError, sqlite3.IntegrityError):
+            return error("username_taken")
+        user = users.get(uid)
+        assert user is not None
+        out = member_json(user)
+        out.pop("garmin_display_name")
+        return JSONResponse(out, status_code=201)
 
     # ------------------------------------------------------------ 前端
     @app.get("/", include_in_schema=False)

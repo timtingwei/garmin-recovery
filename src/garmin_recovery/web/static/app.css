@@ -56,7 +56,7 @@ button:focus-visible, .chip:focus-visible, .act-row:focus-visible { outline: 2px
 .recovery > div:last-child { min-width: 0 }
 .recovery .sub { color: var(--muted); font-size: 13px; margin: 6px 0 0 }
 .advice { font-size: 15px; font-weight: 500 }
-.pill { display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 99px; font-weight: 500 }
+.pill { display: inline-block; white-space: nowrap; font-size: 12px; padding: 2px 8px; border-radius: 99px; font-weight: 500 }
 .pill.good { background: color-mix(in srgb, var(--good) 18%, transparent); color: var(--good) }
 .pill.warn { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn) }
 .pill.bad { background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--bad) }
@@ -205,6 +205,10 @@ button.toggle { border: 0; cursor: pointer; padding: 0 }
 .add-form { display: grid; gap: 8px }
 .add-form input, .add-form select, #weightForm input, select#foodDay { font: inherit; color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px }
 .add-form .seg { justify-self: start }
+.set .acts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; flex-shrink: 0 }
+.set .acts .add { white-space: nowrap }
+.add-form label { display: grid; gap: 4px; font-size: 13px; color: var(--muted) }
+.add-form .more { justify-self: start }
 .add-form .primary { font: inherit; border: 0; border-radius: 10px; padding: 10px; background: var(--accent); color: var(--surface); font-weight: 700; cursor: pointer }
 .check { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted) }
 .err { color: var(--bad); font-size: 13px; min-height: 1em }

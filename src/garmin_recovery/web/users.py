@@ -96,6 +96,48 @@ class UserStore:
                 (_hasher.hash(password), username),
             )
 
+    def add_member(self, username: str, password: str, display_name: str) -> int:
+        """管理员添加家庭成员：同一事务里创建未绑定的 garmin_account（名称 u<网页用户 id>，
+        cn、Asia/Shanghai、默认 token 目录）和网页用户。返回网页用户 id。"""
+        from garmin_recovery.ingest.garmin import default_tokenstore
+
+        if self._row(username) is not None:
+            raise ValueError(f"user {username!r} already exists")
+        now = _iso(datetime.now(UTC))
+        pw_hash = _hasher.hash(password)
+        with self.store.transaction():
+            # 先用临时名称占位，拿到网页用户 id 后改名
+            placeholder = f"pending-{secrets.token_hex(8)}"
+            acc = self.db.execute(
+                "INSERT INTO garmin_account (name, region, timezone, tokenstore, created_at) "
+                "VALUES (?, 'cn', 'Asia/Shanghai', NULL, ?)",
+                (placeholder, now),
+            )
+            cur = self.db.execute(
+                "INSERT INTO web_user (username, password_hash, account_id, display_name, "
+                "is_admin, created_at) VALUES (?, ?, ?, ?, 0, ?)",
+                (username, pw_hash, acc.lastrowid, display_name, now),
+            )
+            assert cur.lastrowid is not None
+            name = f"u{cur.lastrowid}"
+            self.db.execute(
+                "UPDATE garmin_account SET name = ?, tokenstore = ? WHERE id = ?",
+                (name, default_tokenstore(name), acc.lastrowid),
+            )
+        return cur.lastrowid
+
+    def change_password(self, user_id: int, new_password: str, keep_token: str) -> None:
+        """修改密码，并让该用户除 keep_token 以外的会话全部失效。"""
+        with self.db:
+            self.db.execute(
+                "UPDATE web_user SET password_hash = ? WHERE id = ?",
+                (_hasher.hash(new_password), user_id),
+            )
+            self.db.execute(
+                "DELETE FROM web_session WHERE user_id = ? AND token_hash != ?",
+                (user_id, token_hash(keep_token)),
+            )
+
     def list_users(self) -> list[dict[str, Any]]:
         rows = self.db.execute(
             "SELECT u.id, u.username, u.display_name, u.is_admin, a.name AS account "

@@ -111,6 +111,18 @@ def run_now(fn: Callable[[], None]) -> None:
     fn()
 
 
+def mark_bound(store: Store) -> None:
+    """PR B 起"已绑定" = bound_at 非空，未绑定的账号 POST /api/sync 返回 409 not_bound。
+    本文件的账号都视为已绑定（终端时代的账号）；PR B 之前没有 bound_at 列时什么都不做。"""
+    try:
+        with store.db:
+            store.db.execute(
+                "UPDATE garmin_account SET bound_at = created_at WHERE bound_at IS NULL"
+            )
+    except sqlite3.OperationalError:
+        pass
+
+
 class Env:
     """文件数据库 + 两个账号（me / family）+ SyncManager。"""
 
@@ -128,6 +140,7 @@ class Env:
         self.store = Store(self.db_path)
         self.me = int(self.store.add_account("me", "cn", me_tz))
         self.family = int(self.store.add_account("family", "global", family_tz))
+        mark_bound(self.store)
         self.clock = clock or Clock(NOON_SH)
         self.factory = factory or Factory()
         self.sleep = FakeSleep()

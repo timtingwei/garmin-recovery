@@ -6,15 +6,18 @@ import logging
 import os
 import sys
 from collections.abc import Callable, Mapping
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 
 from garmin_recovery import config
 from garmin_recovery.ingest.source import AuthExpired
 from garmin_recovery.storage.db import Account, Store
+
+if TYPE_CHECKING:
+    from garmin_recovery.ingest.garmin_login import GarminLogin
 from garmin_recovery.sync import (
     SyncResult,
     backfill_account,
@@ -105,18 +108,35 @@ def account_add(
     typer.echo(f"✓ 已添加账号 {name}（{region}，{tz}）。下一步：garmin-recovery login {name}")
 
 
+def make_garmin_login() -> GarminLogin:
+    """读取 Garmin 身份用的客户端（测试里替换成假的）。"""
+    from garmin_recovery.ingest.garmin_login import GarminConnectLogin
+
+    return GarminConnectLogin()
+
+
 @app.command()
 def login(name: str) -> None:
-    """本人交互输入 Garmin 密码，只保存 token。"""
-    from garmin_recovery.ingest.garmin import interactive_login
+    """本人交互输入 Garmin 密码，只保存 token；成功后记录 Garmin 身份（标记为已绑定）。"""
+    from garmin_recovery.ingest import garmin as garmin_mod
+    from garmin_recovery.ingest.garmin_login import LoginError
 
-    acc = _need(_store(), name)
+    store = _store()
+    acc = _need(store, name)
+    tokenstore = _tokenstore(acc)
     try:
-        interactive_login(acc.region, _tokenstore(acc))
+        garmin_mod.interactive_login(acc.region, tokenstore)
     except AuthExpired:
         typer.echo("✗ 登录失败，请检查账号、密码和区域设置", err=True)
         raise typer.Exit(1) from None
-    typer.echo("✓ 登录成功，token 已保存")
+    try:
+        ident = make_garmin_login().identity(acc.region, tokenstore)
+    except (AuthExpired, LoginError):
+        typer.echo("✗ 登录成功，但读取 Garmin 资料失败，请稍后重新运行 login", err=True)
+        raise typer.Exit(1) from None
+    # 终端是管理员操作，不做身份比对
+    store.set_garmin_identity(acc.id, ident, datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    typer.echo(f"✓ 登录成功，token 已保存（Garmin 昵称：{ident.display_name or '无'}）")
 
 
 def _source(acc: Account):  # type: ignore[no-untyped-def]
@@ -177,7 +197,9 @@ def status() -> None:
     """每个账号的数据覆盖范围、缺失天数、最近一次同步结果（不显示任何健康数值）。"""
     store = _store()
     for acc in store.list_accounts():
-        typer.echo(f"== {acc.name}（{acc.region}，{acc.timezone}）")
+        nick = f" · {acc.garmin_display_name}" if acc.garmin_display_name else ""
+        bound = "" if acc.bound_at else "，未绑定"
+        typer.echo(f"== {acc.name}{nick}（{acc.region}，{acc.timezone}{bound}）")
         for table in ("daily_hrv", "daily_sleep", "daily_stats"):
             days = sorted(str(r["day"]) for r in store.query(acc.id, table))
             if not days:
@@ -310,5 +332,7 @@ def run(
 
     threading.Thread(target=run_forever, args=(job, times, tz), daemon=True, name="sync").start()
     secure = os.getenv("WEB_COOKIE_SECURE", "0") == "1"
-    app_ = create_app(Store(path), cookie_secure=secure, sync_manager=manager)
+    app_ = create_app(
+        Store(path), cookie_secure=secure, sync_manager=manager, garmin_login=make_garmin_login()
+    )
     uvicorn.run(app_, host=host, port=port)

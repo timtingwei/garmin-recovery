@@ -17,10 +17,21 @@ from typing import Any, Literal
 from garmin_recovery.ingest.source import AuthExpired, DataSource
 from garmin_recovery.scheduler import next_run
 from garmin_recovery.storage.db import Account, Store
-from garmin_recovery.sync import SyncResult, local_today, log_auth_failure, sync_account
+from garmin_recovery.sync import (
+    SyncResult,
+    backfill_account,
+    local_today,
+    log_auth_failure,
+    sync_account,
+)
 
 log = logging.getLogger(__name__)
 ManualResult = Literal["started", "running", "cooldown"]
+BackfillResult = Literal["started", "running"]
+EMPTY_BACKFILL: dict[str, Any] = {
+    "running": False, "done_days": None, "total_days": None,
+    "started_at": None, "finished_at": None, "error": None,
+}  # fmt: skip
 
 
 def _thread(fn: Callable[[], None]) -> None:
@@ -55,6 +66,7 @@ class SyncManager:
         self._guard = threading.Lock()
         self._busy: set[int] = set()
         self._manual_started: dict[int, datetime] = {}
+        self._backfill: dict[int, dict[str, Any]] = {}  # 只在内存里，重启后为空
 
     # ------------------------------------------------------------ 锁
     def try_lock(self, account_id: int) -> bool:
@@ -100,8 +112,9 @@ class SyncManager:
         }
 
     # ------------------------------------------------------------ 同步
-    def _sync_one(self, account_id: int) -> SyncResult | None:
-        """同步一个账号（调用方已持有锁）。错误只写 sync_log 和日志，不向外抛。"""
+    def _sync_one(self, account_id: int, backfill_days: int | None = None) -> SyncResult | None:
+        """同步一个账号（调用方已持有锁）；backfill_days 不为空时补拉这么多天。
+        错误只写 sync_log 和日志，不向外抛。"""
         store = Store(self.db_path)
         try:
             acc = store.get_account_by_id(account_id)
@@ -117,6 +130,16 @@ class SyncManager:
                 store.log_sync(account_id, now, now, 0, 0, "source_error")
                 return SyncResult(days_ok=0, days_failed=0, failed_days=[], error="source_error")
             today = local_today(acc.timezone, self.now())
+            if backfill_days is not None:
+
+                def progress(done: int, total: int) -> None:
+                    with self._guard:
+                        self._backfill[account_id].update(done_days=done, total_days=total)
+
+                return backfill_account(
+                    store, account_id, source, today, backfill_days,
+                    sleep=self.sleep, progress=progress,
+                )  # fmt: skip
             return sync_account(store, account_id, source, today, sleep=self.sleep)
         finally:
             store.db.close()
@@ -146,8 +169,49 @@ class SyncManager:
             raise
         return "started"
 
+    # ------------------------------------------------------------ 补拉
+    def backfill_status(self, account_id: int) -> dict[str, Any]:
+        with self._guard:
+            return dict(self._backfill.get(account_id, EMPTY_BACKFILL))
+
+    def start_backfill(self, account_id: int, days: int) -> BackfillResult:
+        """在后台补拉 days 天；与同步共用锁，冲突时返回 "running"。"""
+        if not self.try_lock(account_id):
+            return "running"
+        with self._guard:
+            self._backfill[account_id] = {
+                **EMPTY_BACKFILL, "running": True, "done_days": 0, "total_days": days,
+                "started_at": _iso(self.now()),
+            }  # fmt: skip
+
+        def job() -> None:
+            error: str | None = None
+            try:
+                result = self._sync_one(account_id, backfill_days=days)
+                error = None if result is None else result.error
+            except Exception as e:  # noqa: BLE001
+                log.warning("backfill failed: %s", type(e).__name__)
+                error = "internal_error"
+            finally:
+                with self._guard:
+                    self._backfill[account_id].update(
+                        running=False, finished_at=_iso(self.now()), error=error
+                    )
+                self.unlock(account_id)
+
+        try:
+            self.executor(job)
+        except Exception:
+            with self._guard:
+                self._backfill.pop(account_id, None)
+            self.unlock(account_id)
+            raise
+        return "started"
+
+    # ------------------------------------------------------------ 定时
     def run_scheduled(self) -> dict[str, SyncResult]:
-        """定时任务：逐个账号同步；正在同步（手动或补拉）的账号跳过。不受手动冷却影响。"""
+        """定时任务：逐个账号同步；未绑定的账号、正在同步（手动或补拉）的账号跳过。
+        不受手动冷却影响。"""
         store = Store(self.db_path)
         try:
             accounts = store.list_accounts()
@@ -155,6 +219,9 @@ class SyncManager:
             store.db.close()
         results: dict[str, SyncResult] = {}
         for acc in accounts:
+            if acc.bound_at is None:
+                log.debug("sync skipped: account %s not bound", acc.name)
+                continue
             if not self.try_lock(acc.id):
                 log.warning("sync skipped: account %s busy", acc.name)
                 continue
