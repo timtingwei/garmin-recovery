@@ -105,6 +105,22 @@ def eta_days(trend_kg: float | None, target_kg: float | None, avg_deficit: float
 `garmin_recovery/nutrition/store.py`：`get_goal` 返回增加 `eat_back_pct`（默认 50）；`set_goal(account_id, target_kg, weekly_rate_kg, eat_back_pct: int | None = None)`，None 表示不修改（新建时 50）
 API：PUT `/api/goal` 可选 `eat_back_pct`（0/25/50/75/100，其他 422；省略不修改）；`/api/today` 增加 `weight_progress`；`/api/trends?metric=eta`
 
+### PR A 规格缺口决议（2026-11-22，Tester 提出，Lead 决定）
+1. **吃回对所有日子都生效**（过去的日子按当天的运动计算，回看昨天时看到的就是昨天允许吃的量）。
+   因此 `test_nutrition_store.py` 里两个按旧公式断言 `suggested_kcal` 的测试需要 Tester 更新（例如把该测试的吃回比例设为 0，或按新公式改期望值）
+2. `energy_day(store, account_id, day, *, today: date | None = None)`：`day == today` 时按"今天"计算预计消耗；`today` 为 None 时当作过去的日子。API 传入账号时区的今天
+3. 确认：`extra_exercise_kcal` = X，`eat_back_kcal` = 比例 ÷ 100 × X
+4. 确认：过去的日子没有消耗数据时，`steps_equiv`、`walk_minutes` 也为 None
+5. 今天没有 14 天消耗历史时：`suggested_kcal` 为 None（同现状），`target_deficit` 照常；平时运动消耗 Ē 无法计算 → `extra_exercise_kcal`、`eat_back_kcal` 为 None；
+   `projected_burn` = 截至目前的消耗（也没有时 None）；`deficit_today`、`remaining_deficit`、`steps_equiv`、`walk_minutes` 依此计算，`projected_burn` 为 None 时都为 None
+6. 确认：`goal_reached` 时 `days` = 0，`eta` = 今天
+7. 确认：`/api/trends?metric=eta` 返回 `{metric, days, points: [{day, value}]}`，`days` 的取值与其他指标一致；不返回 summary
+8. `PUT /api/goal` 的 `eat_back_pct` 显式传 null → 422
+9. 算法说明页的地址是 `/algorithms.html`（与首页同级，由路由返回静态文件）
+10. 确认：`no_goal` 时 `history` 仍有 30 项，`days` 都为 None
+11. 确认：平均缺口按当天记录的摄入合计；"没记全"的日子和没有消耗数据的日子都不算完整
+12. `walk_equivalent` 的 kcal ≤ 0 时返回 (0, 0)
+
 ### PR A 验收标准
 - [ ] 公式：给定 B、Ē、E、k、D、比例 → 建议摄入、预计消耗、今日缺口、还差与手算一致；安全下限仍生效
 - [ ] 吃回比例 0 / 50 / 100 分别得到 0 / X/2 / X 的加成；只接受 5 个取值，其他 422
