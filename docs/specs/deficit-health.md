@@ -200,6 +200,17 @@ def load_ratio(last7: Sequence[float | None], last28: Sequence[float | None]) ->
 - API：`/api/trends?metric=health&days=7|30|90`（`{metric, days, points}`）；`/api/today` 的 `strain` 增加 `load_ratio`
 - 界面：趋势页图表"健康分"（按周柱状，点按显示两部分和四小项）；今日页负荷卡片在 `load_ratio > 1.5` 时显示提醒
 
+### PR B 规格缺口决议（2026-11-23，Tester 提出，Lead 决定）
+1. 四个小项各自 round(x, 1)；sleep / exercise / total 用**未取整**的小项求和后再 round(x, 1)
+2. 确认：负荷为 0 的日子算"有负荷"（计入 days_with_strain 和负荷比）
+3. 确认：有负荷但没有建议区间的日子计入 days_with_strain，不计入 strain_fit；全都没有建议区间时 strain_fit 为 None，锻炼部分为 None
+4. 确认：锻炼部分有效但没有运动记录时，运动量 = 0
+5. 确认：只统计 2–5 区，1 区不计入
+6. health_trend：每个自然周用周一到周日中 **≤ end 且 < today** 的日子（start 之前、同一周内的日子也计入）；完全在今天之后的周照样返回，各值为 None
+7. 确认：`/api/trends?metric=health` 按 start = 今天 − (days − 1)、end = 今天（账号时区），使用用户设置的 base_sleep_hours；week_start 为 ISO 日期字符串
+8. `/api/today?date=X` 的 `load_ratio` = `load_ratio_for(X)`（与其他字段一致，看的是那一天）
+9. 确认：入睡分钟 = (时 × 60 + 分 − 720) mod 1440
+
 ### PR B 验收标准
 - [ ] 四个小项各自的公式与边界（满分、0 分、线性中间值、跨午夜入睡时间）
 - [ ] 负荷达标：区间内 1、低于下限按比例、高于上限最低 0.5、没有建议区间的日子不计入
