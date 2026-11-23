@@ -139,6 +139,19 @@ def hard_to_estimate(name: str) -> bool
 - 提示词（prompt）写在 `vision/qwen.py`，要求只输出 JSON：`{"items":[{"name","portion","grams","kcal_per_100g","confidence","shared"}]}`，
   并说明：用筷子碗盘作参照、按《中国食物成分表》、整盘合餐的菜 shared = true、把用户的补充说明当作事实
 
+### PR B 规格缺口决议（2026-11-23，Tester 提出，Lead 决定）
+1. 0 张图片 → 422 `invalid_image`；超过 4 张 → 422 `too_many_images`
+2. 1.5 MB = 1,500,000 字节（解码后）
+3. 格式按文件头判断（JPEG `FF D8 FF`、PNG `89 50 4E 47 0D 0A 1A 0A`）
+4. kcal 四舍五入（162.5 → 163），不用银行家舍入
+5. total_kcal = 各项取整后 kcal 之和
+6. 识别抛出任何异常（包括非 VisionError）→ 502 `vision_failed`，不透传原始消息
+7. 判断顺序：503（未配置）→ 422（校验）→ 429（次数）→ 调用模型；422、503 不计次，调用模型后无论成败都计 1 次；计数在内存里，重启后清零
+8. confidence 不区分大小写（"HIGH" → high）；缺 portion 当空字符串；`{}`、`{"items": "x"}` → VisionError
+9. hint 去掉首尾空格，空的当 None
+10. meal 只做校验（未知餐别 422），识别本身不使用；记录时用前端当前选择的餐别
+11. 图片按文件头标注 data URL 类型（PNG → image/png，其余 image/jpeg）
+
 ### PR B 验收标准
 - [ ] 测试中用假的 FoodVision（不访问网络）；`parse_items` 用固定文本测试清洗规则
 - [ ] 未配置 503、enabled=false；图片数量 / 大小 / 格式 / hint 校验；每天 40 次上限 429（按账号时区换日）
