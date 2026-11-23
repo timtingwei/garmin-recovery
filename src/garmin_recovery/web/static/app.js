@@ -2,6 +2,7 @@ import { AuthError, api } from "./api.js";
 import { esc } from "./util.js";
 import * as food from "./pages/food.js";
 import * as me from "./pages/me.js";
+import * as photo from "./pages/photo.js";
 import * as sport from "./pages/sport.js";
 import * as today from "./pages/today.js";
 import * as trend from "./pages/trend.js";
@@ -20,7 +21,8 @@ const freshData = () => ({
   trend: { chart: "recovery", range: 30, data: {} },
   sport: { items: [], more: false, selected: null, loaded: false },
   family: null,
-  food: { day: null, cache: {}, meal: food.defaultMeal(), weightInfo: "", editing: null, editMeal: null, editDraft: null, manual: false },
+  food: { day: null, cache: {}, meal: food.defaultMeal(), weightInfo: "", editing: null, editMeal: null, editDraft: null, manual: false, photo: null },
+  vision: null,
   goal: null,
   sync: null,
   garmin: null, backfill: null, members: null,
@@ -108,6 +110,7 @@ async function load() {
     setSyncStatus(sy, bf);
     scheduleSyncRefresh();
   }
+  if (p === "food" && !state.vision) state.vision = await fresh(gen, api.vision());
   if (p === "food") {
     if (!state.baseDay) {
       const t = await fresh(gen, api.today());
@@ -136,7 +139,8 @@ function render() {
   const p = state.page;
   const loading = '<div class="loading">加载中…</div>';
   const t = state.todayCache[state.todayDay];
-  const html = unboundHere() ? me.unbound()
+  const html = p === "food" && state.food.photo ? photo.render(state)
+    : unboundHere() ? me.unbound()
     : NEEDS_GARMIN.includes(p) && !state.garmin ? loading
     : p === "today" ? (t ? today.render(state, t) : loading)
     : p === "sport" && !state.sport.loaded ? loading
@@ -150,6 +154,7 @@ function render() {
 async function go(page) {
   tipEl().hidden = true;
   if (!PAGES.some(([k]) => k === page)) page = state.me.settings.default_page;
+  if (page !== "food") state.food.photo = null;  // 离开饮食页即丢弃照片和识别结果
   state.page = page;
   try { history.replaceState(null, "", "#" + page); } catch (_) {}
   render();
@@ -332,6 +337,72 @@ function saveCombo(meal) {
   return foodAction(() => api.addCombo({ name, items: logs.map((x) => ({ name: x.name, kcal: x.kcal })) }));
 }
 
+// ---------------------------------------------------------------- 拍照识别（food-photo PR B）
+function photoClick(t) {
+  const d = t.dataset;
+  if (t.hasAttribute("data-photo-start")) { state.food.photo = photo.newFlow(); window.scrollTo(0, 0); return render(); }
+  const flow = state.food.photo;
+  if (!flow) return;
+  if (t.hasAttribute("data-photo-close")) { state.food.photo = null; return render(); }
+  if (d.photoDel != null) { flow.images.splice(+d.photoDel, 1); return render(); }
+  if (t.hasAttribute("data-photo-back")) { flow.step = "capture"; flow.err = ""; return render(); }
+  if (t.hasAttribute("data-photo-go")) return recognizePhotos();
+  if (d.photoSize || d.photoShare) {
+    const [i, v] = (d.photoSize || d.photoShare).split(":");
+    flow.items[+i][d.photoSize ? "size" : "share"] = +v;
+    flow.items[+i].manualKcal = null;  // 重新按份量计算
+    return render();
+  }
+  if (d.photoRemove != null) { flow.items.splice(+d.photoRemove, 1); return render(); }
+  if (t.hasAttribute("data-photo-add")) { flow.items.push(photo.blankItem()); return render(); }
+  if (t.hasAttribute("data-photo-save")) return savePhotoItems();
+}
+
+async function addPhotoFiles(input) {
+  const flow = state.food.photo;
+  const files = [...input.files].slice(0, photo.MAX_PHOTOS - flow.images.length);
+  for (const f of files) {
+    try { flow.images.push(await photo.compress(f)); } catch (_) { flow.err = photo.PHOTO_ERR.invalid_image; }
+  }
+  render();
+}
+
+async function recognizePhotos() {
+  const flow = state.food.photo, gen = state.gen;
+  flow.step = "loading"; flow.err = ""; flow.slow = false; render();
+  const slowTimer = setTimeout(() => { if (state.food.photo === flow && flow.step === "loading") { flow.slow = true; render(); } }, 15000);
+  try {
+    const res = await fresh(gen, api.recognize({ images: flow.images.map((u) => u.split(",")[1]), hint: flow.hint.trim() || null, meal: state.food.meal }));
+    if (state.food.photo !== flow) return;  // 已经关闭或重新开始
+    flow.items = res.items.map(photo.toItem); flow.step = "result";
+  } catch (e) {
+    if (e instanceof AuthError || e instanceof Stale) return handle(e);
+    if (state.food.photo !== flow) return;
+    flow.step = "capture"; flow.err = photo.PHOTO_ERR[e.message] || "识别失败：" + e.message;
+  } finally { clearTimeout(slowTimer); }
+  if (state.page === "food") render();
+}
+
+async function savePhotoItems() {
+  const flow = state.food.photo, gen = state.gen, day = state.food.day, meal = state.food.meal;
+  const items = flow.items.map((it) => ({ name: photo.logName(it).trim(), kcal: photo.itemKcal(it) }));
+  if (items.some((x) => !x.name)) { flow.err = "每一样都要有名字"; return render(); }
+  if (items.some((x) => !(x.kcal >= 0 && x.kcal <= 5000))) { flow.err = "热量要在 0–5000 之间"; return render(); }
+  try {
+    for (const x of items) await fresh(gen, api.addLog({ day, meal, name: x.name, kcal: x.kcal }));
+    if (flow.saveCombo) {
+      const base = food.MEAL_NAMES[meal], used = new Set((state.food.cache[day]?.combos || []).map((c) => c.name));
+      const letter = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].find((l) => !used.has(`${base} ${l}`)) || "";
+      try { await fresh(gen, api.addCombo({ name: `${base} ${letter}`.trim(), items: items.slice(0, 20) })); }
+      catch (e) { if (e instanceof Stale) throw e; alert("饮食已记录，但组合没有保存：" + (FOOD_ERR[e.message] || e.message)); }
+    }
+  } catch (e) {
+    if (e instanceof AuthError || e instanceof Stale) return handle(e);
+    flow.err = FOOD_ERR[e.message] || "保存失败：" + e.message; return render();
+  }
+  state.food.photo = null; foodChanged(); await go("food");
+}
+
 // 饮食数据变化后：清掉受影响的缓存（饮食、今日热量环、热量和体重趋势）
 function foodChanged() {
   state.food.cache = {}; state.todayCache = {};
@@ -361,7 +432,7 @@ async function saveSetting(changes) {
 }
 
 document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-page],[data-range],[data-chart],[data-act],[data-back],[data-jump],[data-goto-act],[data-more],[data-toggle],[data-logout],[data-retry],[data-day-back],[data-meal],[data-add-item],[data-del-log],[data-incomplete],[data-goto-food],[data-edit-log],[data-edit-meal],[data-cancel-edit],[data-save-log],[data-sync-now],[data-garmin-form],[data-garmin-cancel],[data-garmin-test],[data-backfill],[data-member-form],[data-member-cancel],[data-pw-form],[data-pw-cancel],[data-log-combo],[data-del-combo],[data-save-combo],[data-manual]");
+  const t = e.target.closest("[data-page],[data-range],[data-chart],[data-act],[data-back],[data-jump],[data-goto-act],[data-more],[data-toggle],[data-logout],[data-retry],[data-day-back],[data-meal],[data-add-item],[data-del-log],[data-incomplete],[data-goto-food],[data-edit-log],[data-edit-meal],[data-cancel-edit],[data-save-log],[data-sync-now],[data-garmin-form],[data-garmin-cancel],[data-garmin-test],[data-backfill],[data-member-form],[data-member-cancel],[data-pw-form],[data-pw-cancel],[data-log-combo],[data-del-combo],[data-save-combo],[data-manual],[data-photo-start],[data-photo-close],[data-photo-del],[data-photo-go],[data-photo-back],[data-photo-size],[data-photo-share],[data-photo-remove],[data-photo-add],[data-photo-save]");
   if (!t || !state.me) return;
   try {
     if (t.dataset.page) { window.scrollTo(0, 0); return go(t.dataset.page); }
@@ -412,6 +483,7 @@ document.addEventListener("click", async (e) => {
       return foodAction(() => api.deleteCombo(+t.dataset.delCombo));
     }
     if (t.dataset.saveCombo) return saveCombo(t.dataset.saveCombo);
+    if (t.closest("[data-photo-start],[data-photo-close],[data-photo-del],[data-photo-go],[data-photo-back],[data-photo-size],[data-photo-share],[data-photo-remove],[data-photo-add],[data-photo-save]")) return photoClick(t);
     if (t.hasAttribute("data-incomplete")) {
       const cur = state.food.cache[state.food.day];
       return foodAction(() => api.setIncomplete(state.food.day, !cur.incomplete));
@@ -447,7 +519,20 @@ document.addEventListener("submit", (e) => {
     foodAction(async () => { await api.addWeight(kg); state.food.weightInfo = `已记录 ${kg} kg`; });
   }
 });
+document.addEventListener("input", (e) => {
+  const flow = state.food?.photo, t = e.target;
+  if (!flow) return;
+  if (t.id === "photoHint") flow.hint = t.value;
+  if (t.dataset?.photoName != null) flow.items[+t.dataset.photoName].name = t.value;
+  if (t.dataset?.photoKcal != null) {
+    const v = parseFloat(t.value);
+    flow.items[+t.dataset.photoKcal].manualKcal = Number.isNaN(v) ? 0 : Math.round(v);
+    const el = $("#photoTotal"); if (el) el.textContent = photo.totalKcal(flow.items).toLocaleString();  // 不重新渲染，保持输入焦点
+  }
+});
 document.addEventListener("change", (e) => {
+  if (e.target.matches?.("[data-photo-file]")) return addPhotoFiles(e.target);
+  if (e.target.id === "photoCombo" && state.food.photo) { state.food.photo.saveCombo = e.target.checked; return; }
   if (e.target.matches?.("[data-food-day]")) { state.food.day = e.target.value; return go("food"); }
   if (e.target.matches?.("[data-goal]")) {
     const target = parseFloat($("#goalTarget").value), rate = parseFloat($("#goalRate").value);
