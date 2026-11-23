@@ -83,6 +83,7 @@ export function render(state, data) {
     <section class="card" id="foodActions">
       <h2>记录到</h2>
       ${mealSeg}
+      ${state.vision?.enabled ? `<button type="button" class="primary wide photo-btn" data-photo-start><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/></svg>拍照记录${MEAL_NAMES[f.meal]}</button>` : ""}
       <div class="foods" style="margin-top:12px">${combos}${items}${f.manual ? "" : '<button class="chip add-chip" data-manual>+ 手动添加</button>'}</div>
       ${combos || data.items.length ? "" : '<p class="reason">点"+ 手动添加"记录；某一餐记好后可以"存为组合"，以后一键记录</p>'}
       ${manual}

@@ -18,6 +18,7 @@ from garmin_recovery.storage.db import Account, Store
 
 if TYPE_CHECKING:
     from garmin_recovery.ingest.garmin_login import GarminLogin
+    from garmin_recovery.vision.qwen import FoodVision
 from garmin_recovery.sync import (
     SyncResult,
     backfill_account,
@@ -106,6 +107,17 @@ def account_add(
         raise typer.Exit(1)
     store.add_account(name, region, tz, tokenstore)
     typer.echo(f"✓ 已添加账号 {name}（{region}，{tz}）。下一步：garmin-recovery login {name}")
+
+
+def make_food_vision() -> FoodVision | None:
+    """拍照识别客户端：配置了 DASHSCOPE_API_KEY 才启用（ADR-009）。
+    模型用 FOOD_VISION_MODEL 指定。"""
+    from garmin_recovery.vision.qwen import DEFAULT_MODEL, QwenVision
+
+    key = os.getenv("DASHSCOPE_API_KEY", "").strip()
+    if not key:
+        return None
+    return QwenVision(key, os.getenv("FOOD_VISION_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL)
 
 
 def make_garmin_login() -> GarminLogin:
@@ -333,6 +345,10 @@ def run(
     threading.Thread(target=run_forever, args=(job, times, tz), daemon=True, name="sync").start()
     secure = os.getenv("WEB_COOKIE_SECURE", "0") == "1"
     app_ = create_app(
-        Store(path), cookie_secure=secure, sync_manager=manager, garmin_login=make_garmin_login()
+        Store(path),
+        cookie_secure=secure,
+        sync_manager=manager,
+        garmin_login=make_garmin_login(),
+        food_vision=make_food_vision(),
     )
     uvicorn.run(app_, host=host, port=port)

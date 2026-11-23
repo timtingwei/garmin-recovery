@@ -6,9 +6,12 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import dataclasses
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -42,6 +45,7 @@ from garmin_recovery.report.health import health_trend, load_ratio_for
 from garmin_recovery.scheduler import DEFAULT_TIMES, next_run, parse_times
 from garmin_recovery.storage.db import Account, Store
 from garmin_recovery.sync import local_today
+from garmin_recovery.vision.qwen import FoodVision, VisionError, hard_to_estimate
 from garmin_recovery.web import trends as trends_mod
 from garmin_recovery.web.users import SESSION_TTL, LoginLimiter, User, UserStore
 
@@ -140,6 +144,31 @@ class ComboLogBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     day: date
     meal: Meal
+
+
+class RecognizeBody(BaseModel):
+    images: list[str]
+    hint: str | None = None
+    meal: Meal | None = None
+
+
+MAX_IMAGES = 4
+MAX_IMAGE_BYTES = 1_500_000
+MAX_HINT = 100
+RECOGNIZE_PER_DAY = 40
+
+
+def _decode_image(b64: str) -> bytes | None:
+    """base64 → 字节；不是 JPEG / PNG、解码失败或超过 1.5 MB 时返回 None。"""
+    try:
+        data = base64.b64decode(b64, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    if len(data) > MAX_IMAGE_BYTES:
+        return None
+    if not (data.startswith(b"\xff\xd8\xff") or data.startswith(b"\x89PNG\r\n\x1a\n")):
+        return None
+    return data
 
 
 class GoalBody(BaseModel):
@@ -281,6 +310,7 @@ def create_app(
     now: Callable[[], datetime] | None = None,
     sync_manager: SyncManager | None = None,
     garmin_login: GarminLogin | None = None,
+    food_vision: FoodVision | None = None,
 ) -> FastAPI:
     clock = now or (lambda: datetime.now(UTC))
     users = UserStore(store)
@@ -727,6 +757,55 @@ def create_app(
             "energy": _jsonable(e),
             "combos": nutrition.combos(user.account_id),
         }
+
+    # ------------------------------------------------------------ 拍照识别（food-photo PR B）
+    recognize_count: dict[tuple[int, date], int] = {}
+
+    @app.get("/api/food/vision")
+    async def vision_status(request: Request) -> Any:
+        current(request)
+        return {"enabled": food_vision is not None}
+
+    @app.post("/api/food/recognize")
+    async def recognize(request: Request, body: RecognizeBody) -> Response:
+        """识别照片里的食物。照片和补充说明只转发给模型，不保存、不写日志。"""
+        user = current(request)
+        if food_vision is None:
+            return JSONResponse({"detail": "vision_unavailable"}, status_code=503)
+        if len(body.images) > MAX_IMAGES:
+            return JSONResponse({"detail": "too_many_images"}, status_code=422)
+        images = [_decode_image(b) for b in body.images]
+        if not images or any(i is None for i in images):
+            return JSONResponse({"detail": "invalid_image"}, status_code=422)
+        hint = (body.hint or "").strip() or None
+        if hint is not None and len(hint) > MAX_HINT:
+            return JSONResponse({"detail": "invalid_hint"}, status_code=422)
+        key = (user.id, today_of(user))
+        if recognize_count.get(key, 0) >= RECOGNIZE_PER_DAY:
+            return JSONResponse({"detail": "rate_limited"}, status_code=429)
+        recognize_count[key] = recognize_count.get(key, 0) + 1
+        try:
+            items = await asyncio.to_thread(
+                food_vision.recognize, [i for i in images if i is not None], hint
+            )
+        except Exception as e:  # noqa: BLE001 - 不透传原始消息
+            if not isinstance(e, VisionError):
+                log.warning("food recognize failed: %s", type(e).__name__)
+            return JSONResponse({"detail": "vision_failed"}, status_code=502)
+        out = [
+            {
+                "name": it.name,
+                "portion": it.portion,
+                "grams": it.grams,
+                "kcal_per_100g": it.kcal_per_100g,
+                "kcal": math.floor(it.grams * it.kcal_per_100g / 100 + 0.5),  # 四舍五入
+                "confidence": it.confidence,
+                "shared": it.shared,
+                "hard_to_estimate": hard_to_estimate(it.name),
+            }
+            for it in items
+        ]
+        return JSONResponse({"items": out, "total_kcal": sum(i["kcal"] for i in out)})
 
     # ------------------------------------------------------------ 常用组合（food-photo PR A）
     @app.get("/api/food/combos")

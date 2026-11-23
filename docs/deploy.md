@@ -46,6 +46,9 @@ services:
       GARMIN_DB_PATH: /data/garmin.db
       GARMIN_TOKEN_DIR: /data/tokens
       WEB_COOKIE_SECURE: "0"
+      # 拍照识别（可选，ADR-009）：不填则饮食页没有"拍照记录"按钮
+      DASHSCOPE_API_KEY: "sk-这里换成你的百炼 API Key"
+      # FOOD_VISION_MODEL: qwen3.8-flash   # 想换模型时取消注释并修改
     restart: unless-stopped
 ```
 点创建。等状态变成"运行中"后，浏览器打开 http://192.168.88.252:8787 应该能看到登录页。
@@ -102,6 +105,12 @@ garmin-recovery user add 你的用户名 --account me --admin
 
 ### 回滚到旧版本
 把应用配置里的 `:latest` 改成某个 `sha-xxxxxxx` 标签（阿里云"镜像仓库 → garmin-recovery → 镜像版本"里能看到），重新创建。
+
+### 拍照识别（可选）
+1. 在阿里云百炼控制台（https://bailian.console.aliyun.com）创建 API Key，并在"费用中心"设置月度消费预警（如 20 元）
+2. 把 Key 填进上面 YAML 的 `DASHSCOPE_API_KEY`，按"更新到新版本"的步骤重建容器
+3. 饮食页出现"拍照记录"按钮即启用成功。照片只用于识别，不保存；每人每天最多识别 40 次
+> 注意：Key 会出现在 Container Station 的应用配置里，只有能登录 NAS 管理界面的人能看到。
 
 ### Garmin 登录失效
 "我的"页会显示"认证失效"。在容器终端里重新运行 `garmin-recovery login <账号>` 即可。
