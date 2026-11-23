@@ -52,8 +52,8 @@ API_KEY = "sk-fake-dashscope-KEY-0000"  # noqa: S105 (fictional)
 PW_CAROL = "carol-PW-correct-9d1e"  # noqa: S105 (fictional)
 DEFAULT_BASE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 LIMIT = 40
-MAX_BYTES = 1_500_000  # 1.5 MB（无论按 10^6 还是 2^20 计算，这个大小都应被接受）
-OVER_BYTES = 1_572_865  # 1.5 MiB + 1（两种算法下都超限）
+MAX_BYTES = 1_500_000  # 1.5 MB = 1,500,000 字节（规格缺口决议 2）
+OVER_BYTES = MAX_BYTES + 1
 HARD = ("坚果", "花生", "杏仁", "核桃", "腰果", "瓜子", "油", "酱", "沙拉", "芝麻", "黄油", "奶油")
 ITEM_KEYS = {
     "name",
@@ -422,6 +422,65 @@ def test_parse_items_confidence_invalid_becomes_low(value: Any) -> None:
     assert out.confidence == "low"
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"), [("HIGH", "high"), ("Medium", "medium"), ("LOW", "low")]
+)
+def test_parse_items_confidence_case_insensitive(value: str, expected: str) -> None:
+    """规格缺口决议 8。"""
+    (out,) = qwen().parse_items(items_json(raw(confidence=value)))
+    assert out.confidence == expected
+
+
+def test_parse_items_missing_portion_is_empty_string() -> None:
+    """规格缺口决议 8。"""
+    r = raw()
+    del r["portion"]
+    (out,) = qwen().parse_items(items_json(r))
+    assert out.portion == ""
+
+
+NAN_TEXT = (
+    '{"items": ['
+    '{"name": "米饭", "portion": "一碗", "grams": 150, "kcal_per_100g": 116, '
+    '"confidence": "high", "shared": false},'
+    '{"name": "裸NaN克", "portion": "", "grams": NaN, "kcal_per_100g": 100},'
+    '{"name": "裸NaN热量", "portion": "", "grams": 100, "kcal_per_100g": NaN},'
+    '{"name": "裸Infinity", "portion": "", "grams": Infinity, "kcal_per_100g": 100},'
+    '{"name": "裸负无穷", "portion": "", "grams": 100, "kcal_per_100g": -Infinity},'
+    '{"name": "字符串NaN", "portion": "", "grams": "NaN", "kcal_per_100g": 100},'
+    '{"name": "字符串nan热量", "portion": "", "grams": 100, "kcal_per_100g": "nan"},'
+    '{"name": "字符串Infinity", "portion": "", "grams": "Infinity", "kcal_per_100g": 100},'
+    '{"name": "字符串负无穷", "portion": "", "grams": 100, "kcal_per_100g": "-Infinity"},'
+    '{"name": "青菜", "portion": "一份", "grams": 100, "kcal_per_100g": 30, '
+    '"confidence": "low", "shared": false}'
+    "]}"
+)
+
+
+def test_parse_items_drops_nan_and_infinity() -> None:
+    """回归（Codex PR 36）：NaN / 无穷大（裸值或字符串）的项丢弃，其他正常项保留。"""
+    out = qwen().parse_items(NAN_TEXT)
+    assert [(i.name, i.grams, i.kcal_per_100g) for i in out] == [
+        ("米饭", 150, 116),
+        ("青菜", 100, 30),
+    ]
+
+
+def test_parse_items_drops_nan_inside_fence() -> None:
+    out = qwen().parse_items("结果：\n```json\n" + NAN_TEXT + "\n```")
+    assert [i.name for i in out] == ["米饭", "青菜"]
+
+
+def test_recognize_ok_with_items_from_nan_reply(tmp_path: Path) -> None:
+    """parse_items 清洗后的结果交给接口：照常 200，热量是有限整数。"""
+    e = Env(tmp_path, FakeVision(lambda: qwen().parse_items(NAN_TEXT)))
+    r = recognize(e.alice())
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert [(i["name"], i["kcal"]) for i in body["items"]] == [("米饭", 174), ("青菜", 30)]
+    assert body["total_kcal"] == 204
+
+
 def test_parse_items_confidence_missing_becomes_low() -> None:
     r = raw()
     del r["confidence"]
@@ -461,6 +520,8 @@ def test_parse_items_numbers_are_numbers() -> None:
         "我看不清这张照片",
         "{broken json",
         '```json\n{"items": [\n```',
+        "{}",
+        '{"items": "x"}',
     ],
 )
 def test_parse_items_unparseable_raises_vision_error(text: str) -> None:
@@ -624,6 +685,16 @@ def test_qwen_request_shape(capture: Capture) -> None:
     assert capture.timeouts == [12.5]
 
 
+def test_qwen_png_data_url(capture: Capture) -> None:
+    """规格缺口决议 11：按文件头标注 data URL 类型。"""
+    p, j = png(b"p"), jpeg(b"j")
+    qwen().QwenVision(API_KEY).recognize([p, j], None)
+    strs = strings_in(capture.body())
+    assert f"data:image/png;base64,{b64(p)}" in strs
+    assert f"data:image/jpeg;base64,{b64(j)}" in strs
+    assert f"data:image/jpeg;base64,{b64(p)}" not in strs
+
+
 def test_qwen_default_base_url(capture: Capture) -> None:
     qwen().QwenVision(API_KEY).recognize([jpeg()], None)
     assert capture.req.full_url == DEFAULT_BASE + "/chat/completions"
@@ -748,7 +819,17 @@ def test_recognize_without_hint(env: Env) -> None:
     r = recognize(env.alice())
     assert r.status_code == 200, r.text
     assert len(env.vision.calls) == 1
-    assert env.vision.calls[0][1] in (None, "")
+    assert env.vision.calls[0][1] is None
+
+
+@pytest.mark.parametrize(
+    ("hint", "expected"), [("", None), ("   ", None), ("  馒头一半 ", "馒头一半")]
+)
+def test_recognize_hint_stripped(env: Env, hint: str, expected: str | None) -> None:
+    """规格缺口决议 9：hint 去首尾空格，空的当 None。"""
+    r = recognize(env.alice(), hint=hint)
+    assert r.status_code == 200, r.text
+    assert env.vision.calls[-1][1] == expected
 
 
 def test_recognize_png_accepted(env: Env) -> None:
@@ -779,6 +860,7 @@ def test_recognize_too_many_images(env: Env) -> None:
 def test_recognize_no_images(env: Env) -> None:
     r = recognize(env.alice(), raw_images=[])
     assert r.status_code == 422, r.text
+    assert detail(r) == "invalid_image"
     assert env.vision.calls == []
 
 
@@ -894,12 +976,13 @@ def test_recognize_vision_error_502(tmp_path: Path) -> None:
 
 
 def test_recognize_other_exception_not_leaked(tmp_path: Path) -> None:
-    """假设：识别抛出非 VisionError 的异常时也不能透传原始消息（状态码 5xx）。"""
+    """规格缺口决议 6：任何异常都是 502 vision_failed，不透传原始消息。"""
     e = Env(tmp_path, FakeVision(fail=RuntimeError(RAW_MODEL_MSG)))
     c = TestClient(e.app, raise_server_exceptions=False)
     assert c.post("/api/login", json={"username": "alice", "password": PW_ALICE}).status_code == 200
     r = recognize(c)
-    assert r.status_code in (500, 502), r.text
+    assert r.status_code == 502, r.text
+    assert detail(r) == "vision_failed"
     assert "RAW-MODEL-REPLY" not in r.text
     assert "secret-xx81" not in r.text
 
@@ -1028,3 +1111,49 @@ def test_rate_limit_previous_day_not_counted(env: Env) -> None:
     env.clock.advance(days=1)
     _use_up(c)
     assert recognize(c).status_code == 429
+
+
+# ---------------------------------------------------------------- 判断顺序与计次（规格缺口决议 7）
+
+
+def test_unavailable_before_validation(tmp_path: Path) -> None:
+    e = Env(tmp_path, with_vision=False)
+    r = recognize(e.alice(), raw_images=[])
+    assert r.status_code == 503, r.text
+    assert detail(r) == "vision_unavailable"
+
+
+def test_validation_errors_not_counted(env: Env) -> None:
+    c = env.alice()
+    for _ in range(5):
+        assert recognize(c, raw_images=[]).status_code == 422
+        assert recognize(c, hint="饭" * 101).status_code == 422
+    _use_up(c)
+    assert recognize(c).status_code == 429
+
+
+def test_validation_before_rate_limit(env: Env) -> None:
+    c = env.alice()
+    _use_up(c)
+    r = recognize(c, [b"GIF89a" + IMG_MARKER])
+    assert r.status_code == 422, r.text
+    assert detail(r) == "invalid_image"
+    assert recognize(c).status_code == 429
+
+
+def test_unavailable_not_counted(tmp_path: Path) -> None:
+    e = Env(tmp_path, with_vision=False)
+    c = e.alice()
+    for _ in range(LIMIT + 5):
+        assert recognize(c).status_code == 503
+
+
+def test_failed_calls_are_counted(tmp_path: Path) -> None:
+    v = FakeVision(fail=qwen().VisionError("x"))
+    e = Env(tmp_path, v)
+    c = e.alice()
+    for k in range(LIMIT):
+        assert recognize(c).status_code == 502, k
+    r = recognize(c)
+    assert r.status_code == 429, r.text
+    assert len(v.calls) == LIMIT
