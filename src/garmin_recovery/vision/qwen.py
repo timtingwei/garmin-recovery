@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import re
 import time
 import urllib.error
@@ -66,16 +67,18 @@ def hard_to_estimate(name: str) -> bool:
 
 
 def _num(v: Any) -> float | None:
+    """数字或数字字符串 → float；布尔、NaN、无穷大和其他值 → None（Codex PR 36）。"""
     if isinstance(v, bool):
         return None
+    out: float | None = None
     if isinstance(v, int | float):
-        return float(v)
-    if isinstance(v, str):
+        out = float(v)
+    elif isinstance(v, str):
         try:
-            return float(v.strip())
+            out = float(v.strip())
         except ValueError:
             return None
-    return None
+    return out if out is not None and math.isfinite(out) else None
 
 
 def parse_items(text: str) -> list[FoodItem]:

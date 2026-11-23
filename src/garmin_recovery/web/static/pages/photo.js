@@ -52,7 +52,7 @@ export function compress(file) {
   });
 }
 
-const seg = (opts, cur, attr, i) => `<div class="seg mini" role="group">${opts.map(([t, v]) => `<button type="button" data-${attr}="${i}:${v}" aria-pressed="${Math.abs(cur - v) < 1e-9}">${t}</button>`).join("")}</div>`;
+const seg = (opts, cur, attr, i, off) => `<div class="seg mini" role="group">${opts.map(([t, v]) => `<button type="button" data-${attr}="${i}:${v}" aria-pressed="${Math.abs(cur - v) < 1e-9}" ${off ? "disabled" : ""}>${t}</button>`).join("")}</div>`;
 
 function captureView(flow, meal) {
   const n = flow.images.length;
@@ -95,8 +95,8 @@ function resultView(flow, meal) {
       ${warn ? '<span class="pill warn">不确定，请确认</span>' : ""}
       ${it.hard ? '<p class="reason">这类食物照片很难估，建议称重</p>' : ""}
       ${it.custom ? "" : `
-      <div class="row opt"><span class="k">份量</span>${seg(SIZES, it.size, "photo-size", i)}<span class="act-meta">${esc(it.portion)}${it.grams ? ` · 约 ${Math.round(it.grams * it.size)} g` : ""}</span></div>
-      ${it.shared ? `<div class="row opt"><span class="k">我吃了</span>${seg(SHARES, it.share, "photo-share", i)}<span class="act-meta">整盘约 ${Math.round((it.grams * it.per100) / 100 * it.size)}</span></div>` : ""}
+      <div class="row opt"><span class="k">份量</span>${seg(SIZES, it.size, "photo-size", i, edited)}<span class="act-meta">${esc(it.portion)}${it.grams ? ` · 约 ${Math.round(it.grams * it.size)} g` : ""}</span></div>
+      ${it.shared ? `<div class="row opt"><span class="k">我吃了</span>${seg(SHARES, it.share, "photo-share", i, edited)}<span class="act-meta">整盘约 ${Math.round((it.grams * it.per100) / 100 * it.size)}</span></div>` : ""}
       ${edited ? '<p class="act-meta">已手动修改热量，份量按钮不再生效</p>' : ""}`}
     </section>`;
   }).join("");
@@ -110,7 +110,7 @@ function resultView(flow, meal) {
       <div class="row total-row"><span>合计</span><span><span class="big" id="photoTotal">${totalKcal(flow.items).toLocaleString()}</span> kcal</span></div>
       <label class="check"><input type="checkbox" id="photoCombo" ${flow.saveCombo ? "checked" : ""}> 存为常用组合，下次一键记录</label>
       <div class="err">${esc(flow.err)}</div>
-      <button type="button" class="primary wide" data-photo-save ${flow.items.length ? "" : "disabled"}>全部记录到${MEAL_NAMES[meal]}</button>
+      <button type="button" class="primary wide" data-photo-save ${flow.items.length && !flow.saving ? "" : "disabled"}>${flow.saving ? "保存中…" : `全部记录到${MEAL_NAMES[meal]}`}</button>
     </section>
   </div>`;
 }

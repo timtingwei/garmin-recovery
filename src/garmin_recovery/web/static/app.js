@@ -38,7 +38,13 @@ function resetAccountState() {
   state.gen += 1;
 }
 class Stale extends Error {}
-const fresh = async (gen, promise) => { const v = await promise; if (gen !== state.gen) throw new Stale(); return v; };
+// 换了用户后，旧请求的结果和错误都作废（Codex PR 36：拒绝时也要检查，否则旧会话的 401 会把新用户踢出）
+const fresh = async (gen, promise) => {
+  let v;
+  try { v = await promise; } catch (e) { if (gen !== state.gen) throw new Stale(); throw e; }
+  if (gen !== state.gen) throw new Stale();
+  return v;
+};
 const wide = () => matchMedia("(min-width: 900px)").matches;
 
 function applyStyle() {
@@ -349,10 +355,11 @@ function photoClick(t) {
   if (t.hasAttribute("data-photo-go")) return recognizePhotos();
   if (d.photoSize || d.photoShare) {
     const [i, v] = (d.photoSize || d.photoShare).split(":");
+    if (flow.items[+i].manualKcal != null) return;  // 手动改过热量后份量按钮不再生效（规格 B1）
     flow.items[+i][d.photoSize ? "size" : "share"] = +v;
-    flow.items[+i].manualKcal = null;  // 重新按份量计算
     return render();
   }
+  if (flow.saving) return;  // 保存过程中不允许再改
   if (d.photoRemove != null) { flow.items.splice(+d.photoRemove, 1); return render(); }
   if (t.hasAttribute("data-photo-add")) { flow.items.push(photo.blankItem()); return render(); }
   if (t.hasAttribute("data-photo-save")) return savePhotoItems();
@@ -376,8 +383,8 @@ async function recognizePhotos() {
     if (state.food.photo !== flow) return;  // 已经关闭或重新开始
     flow.items = res.items.map(photo.toItem); flow.step = "result";
   } catch (e) {
-    if (e instanceof AuthError || e instanceof Stale) return handle(e);
-    if (state.food.photo !== flow) return;
+    if (e instanceof Stale || state.food.photo !== flow) return;  // 换了用户或已关闭这次拍照：丢弃
+    if (e instanceof AuthError) return handle(e);
     flow.step = "capture"; flow.err = photo.PHOTO_ERR[e.message] || "识别失败：" + e.message;
   } finally { clearTimeout(slowTimer); }
   if (state.page === "food") render();
@@ -385,11 +392,19 @@ async function recognizePhotos() {
 
 async function savePhotoItems() {
   const flow = state.food.photo, gen = state.gen, day = state.food.day, meal = state.food.meal;
+  if (flow.saving) return;  // 防止连续点击重复保存（Codex PR 36）
   const items = flow.items.map((it) => ({ name: photo.logName(it).trim(), kcal: photo.itemKcal(it) }));
   if (items.some((x) => !x.name)) { flow.err = "每一样都要有名字"; return render(); }
   if (items.some((x) => !(x.kcal >= 0 && x.kcal <= 5000))) { flow.err = "热量要在 0–5000 之间"; return render(); }
+  const alive = () => state.food.photo === flow && gen === state.gen;
+  flow.saving = true; flow.err = ""; render();
   try {
-    for (const x of items) await fresh(gen, api.addLog({ day, meal, name: x.name, kcal: x.kcal }));
+    // 已保存成功的项记下来，失败后重试时跳过，不会重复记录
+    for (const [i, x] of items.entries()) {
+      if (flow.items[i].saved) continue;
+      await fresh(gen, api.addLog({ day, meal, name: x.name, kcal: x.kcal }));
+      flow.items[i].saved = true;
+    }
     if (flow.saveCombo) {
       const base = food.MEAL_NAMES[meal], used = new Set((state.food.cache[day]?.combos || []).map((c) => c.name));
       const letter = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].find((l) => !used.has(`${base} ${l}`)) || "";
@@ -397,10 +412,19 @@ async function savePhotoItems() {
       catch (e) { if (e instanceof Stale) throw e; alert("饮食已记录，但组合没有保存：" + (FOOD_ERR[e.message] || e.message)); }
     }
   } catch (e) {
-    if (e instanceof AuthError || e instanceof Stale) return handle(e);
-    flow.err = FOOD_ERR[e.message] || "保存失败：" + e.message; return render();
+    flow.saving = false;
+    if (e instanceof Stale) return;
+    if (e instanceof AuthError) return alive() ? handle(e) : undefined;
+    foodChanged();  // 前面几样可能已经记上了
+    if (!alive()) return;
+    const n = flow.items.filter((it) => it.saved).length;
+    flow.err = (n ? `已记录 ${n} 样，` : "") + (FOOD_ERR[e.message] || "保存失败：" + e.message) + (n ? "，再点一次只保存剩下的" : "");
+    return render();
   }
-  state.food.photo = null; foodChanged(); await go("food");
+  flow.saving = false;
+  foodChanged();
+  if (!alive()) return;  // 保存期间已离开或重新开始拍照：不打断当前页面
+  state.food.photo = null; await go("food");
 }
 
 // 饮食数据变化后：清掉受影响的缓存（饮食、今日热量环、热量和体重趋势）
