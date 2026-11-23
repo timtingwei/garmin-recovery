@@ -115,6 +115,10 @@ button:focus-visible, .chip:focus-visible, .act-row:focus-visible { outline: 2px
 a.add { text-decoration: none; display: inline-block }
 .add { border: 1px dashed var(--accent); color: var(--accent); background: none; border-radius: 10px; padding: 6px 12px; cursor: pointer }
 .foods { display: flex; flex-wrap: wrap; gap: 6px }
+.combo { display: inline-flex; align-items: center; border: 1px solid var(--accent); border-radius: 99px; background: var(--accent-soft) }
+.combo .chip { border: 0; background: none; color: var(--accent); font-weight: 600; padding-right: 4px }
+.combo .x { border: 0; background: none; color: var(--accent); padding: 4px 10px 4px 2px; cursor: pointer; font-size: 15px }
+.add-chip { border-style: dashed; border-color: var(--accent); color: var(--accent) }
 
 /* 运动 */
 .split { display: grid; gap: 12px; grid-template-columns: 1fr }
@@ -211,6 +215,7 @@ button.toggle { border: 0; cursor: pointer; padding: 0 }
 .set .acts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; flex-shrink: 0 }
 .set .acts .add { white-space: nowrap }
 .add-form label { display: grid; gap: 4px; font-size: 13px; color: var(--muted) }
+.add-form label.check { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--fg) }
 .add-form .more { justify-self: start }
 .add-form .primary { font: inherit; border: 0; border-radius: 10px; padding: 10px; background: var(--accent); color: var(--surface); font-weight: 700; cursor: pointer }
 .check { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted) }

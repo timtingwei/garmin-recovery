@@ -20,7 +20,7 @@ const freshData = () => ({
   trend: { chart: "recovery", range: 30, data: {} },
   sport: { items: [], more: false, selected: null, loaded: false },
   family: null,
-  food: { day: null, cache: {}, meal: food.defaultMeal(), weightInfo: "", editing: null, editMeal: null, editDraft: null },
+  food: { day: null, cache: {}, meal: food.defaultMeal(), weightInfo: "", editing: null, editMeal: null, editDraft: null, manual: false },
   goal: null,
   sync: null,
   garmin: null, backfill: null, members: null,
@@ -312,17 +312,43 @@ function readServings() {
   let v = $("#logServings")?.value ?? "1";
   if (v === "custom") v = prompt("份数（0.1–10）", "1") ?? "1";
   const n = parseFloat(v);
-  if (!(n >= 0.1 && n <= 10)) { $("#logErr").textContent = "份数要在 0.1 到 10 之间"; return null; }
+  if (!(n >= 0.1 && n <= 10)) { foodErr("份数要在 0.1 到 10 之间"); return null; }
   return n;
 }
+// 把某一餐已记录的食物存为常用组合：默认名"<餐别> A/B/C…"，可改名（1–20 字）
+function saveCombo(meal) {
+  const data = state.food.cache[state.food.day];
+  const logs = data.logs.filter((x) => x.meal === meal);
+  if (!logs.length) return;
+  // 不满足组合限制时明确提示，不截断、不改热量（Codex PR 34）
+  if (logs.length > 20) { alert("一个组合最多 20 样食物，这一餐有 " + logs.length + " 样，不能存为组合"); return; }
+  const big = logs.find((x) => x.kcal > 5000);
+  if (big) { alert(`"${big.name}" 超过 5000 kcal，不能存进组合`); return; }
+  const base = food.MEAL_NAMES[meal], used = new Set((data.combos || []).map((c) => c.name));
+  const letter = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].find((l) => !used.has(`${base} ${l}`)) || "";
+  const name = (prompt("组合名称（1–20 个字）", `${base} ${letter}`) ?? "").trim();
+  if (!name) return;
+  if (name.length > 20) { alert("名称最多 20 个字"); return; }
+  return foodAction(() => api.addCombo({ name, items: logs.map((x) => ({ name: x.name, kcal: x.kcal })) }));
+}
+
 // 饮食数据变化后：清掉受影响的缓存（饮食、今日热量环、热量和体重趋势）
 function foodChanged() {
   state.food.cache = {}; state.todayCache = {};
   for (const k of Object.keys(state.trend.data)) if (/^(kcal|weight|eta):/.test(k)) delete state.trend.data[k];
 }
+// 饮食页的错误提示：优先显示在正在编辑的条目里，其次手动表单，都没有时弹窗（Codex PR 34）
+function foodErr(msg) {
+  const el = $("#editErr") || $("#logErr");
+  if (el) el.textContent = msg; else alert(msg);
+}
+const FOOD_ERR = { too_many_combos: "常用组合最多 30 个，请先删除一些", day_out_of_range: "只能记录最近 7 天的饮食" };
 async function foodAction(fn) {
   try { await fn(); foodChanged(); await go("food"); }
-  catch (e) { if (e instanceof AuthError || e instanceof Stale) return handle(e); const el = $("#logErr"); if (el) el.textContent = e.message; else handle(e); }
+  catch (e) {
+    if (e instanceof AuthError || e instanceof Stale) return handle(e);
+    foodErr(FOOD_ERR[e.message] || e.message);  // 出错时保留页面，不整页显示"加载失败"
+  }
 }
 
 async function saveSetting(changes) {
@@ -335,7 +361,7 @@ async function saveSetting(changes) {
 }
 
 document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-page],[data-range],[data-chart],[data-act],[data-back],[data-jump],[data-goto-act],[data-more],[data-toggle],[data-logout],[data-retry],[data-day-back],[data-meal],[data-add-item],[data-del-log],[data-incomplete],[data-goto-food],[data-edit-log],[data-edit-meal],[data-cancel-edit],[data-save-log],[data-sync-now],[data-garmin-form],[data-garmin-cancel],[data-garmin-test],[data-backfill],[data-member-form],[data-member-cancel],[data-pw-form],[data-pw-cancel]");
+  const t = e.target.closest("[data-page],[data-range],[data-chart],[data-act],[data-back],[data-jump],[data-goto-act],[data-more],[data-toggle],[data-logout],[data-retry],[data-day-back],[data-meal],[data-add-item],[data-del-log],[data-incomplete],[data-goto-food],[data-edit-log],[data-edit-meal],[data-cancel-edit],[data-save-log],[data-sync-now],[data-garmin-form],[data-garmin-cancel],[data-garmin-test],[data-backfill],[data-member-form],[data-member-cancel],[data-pw-form],[data-pw-cancel],[data-log-combo],[data-del-combo],[data-save-combo],[data-manual]");
   if (!t || !state.me) return;
   try {
     if (t.dataset.page) { window.scrollTo(0, 0); return go(t.dataset.page); }
@@ -369,15 +395,23 @@ document.addEventListener("click", async (e) => {
     if (t.hasAttribute("data-cancel-edit")) { state.food.editing = null; return render(); }
     if (t.dataset.saveLog) {
       const id = +t.dataset.saveLog, body = { servings: parseFloat($("#editServings").value) };
-      if (!(body.servings >= 0.1 && body.servings <= 10)) { $("#logErr").textContent = "份数要在 0.1 到 10 之间"; return; }
+      if (!(body.servings >= 0.1 && body.servings <= 10)) { foodErr("份数要在 0.1 到 10 之间"); return; }
       const kcalEl = $("#editKcal"), kcal = parseFloat(kcalEl.value);
-      if (Number.isNaN(kcal) || kcal < 0) { $("#logErr").textContent = "卡路里要填 0 或以上的数字"; return; }
+      if (Number.isNaN(kcal) || kcal < 0) { foodErr("卡路里要填 0 或以上的数字"); return; }
       if (String(Math.round(kcal)) !== kcalEl.dataset.orig) body.kcal = kcal;  // 改了卡路里才传，否则按份数换算
       if (state.food.editMeal) body.meal = state.food.editMeal;
       state.food.editing = null;
       return foodAction(() => api.patchLog(id, body));
     }
     if (t.dataset.delLog) return foodAction(() => api.deleteLog(+t.dataset.delLog));
+    if (t.hasAttribute("data-manual")) { state.food.manual = !state.food.manual; return render(); }
+    if (t.dataset.logCombo) return foodAction(() => api.logCombo(+t.dataset.logCombo, state.food.day, state.food.meal));
+    if (t.dataset.delCombo) {
+      const c = (state.food.cache[state.food.day]?.combos || []).find((x) => x.id === +t.dataset.delCombo);
+      if (!confirm(`删除组合"${c ? c.name : ""}"？已记录的饮食不受影响。`)) return;
+      return foodAction(() => api.deleteCombo(+t.dataset.delCombo));
+    }
+    if (t.dataset.saveCombo) return saveCombo(t.dataset.saveCombo);
     if (t.hasAttribute("data-incomplete")) {
       const cur = state.food.cache[state.food.day];
       return foodAction(() => api.setIncomplete(state.food.day, !cur.incomplete));
@@ -403,7 +437,7 @@ document.addEventListener("submit", (e) => {
     const name = $("#logName").value.trim(), kcal = parseFloat($("#logKcal").value);
     const servings = readServings();
     if (servings == null) return;
-    if (!name || Number.isNaN(kcal)) { $("#logErr").textContent = "请填写食物名和卡路里"; return; }
+    if (!name || Number.isNaN(kcal)) { foodErr("请填写食物名和卡路里"); return; }
     foodAction(() => api.addLog({ day: state.food.day, meal: state.food.meal, name, kcal: kcal * servings, servings, save_as_item: $("#saveItem").checked }));
   }
   if (e.target.id === "weightForm") {
