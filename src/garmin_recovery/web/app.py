@@ -118,6 +118,30 @@ class WeightBody(BaseModel):
     time: datetime | None = None
 
 
+ComboName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20)]
+ComboItemName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)
+]
+
+
+class ComboItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: ComboItemName
+    kcal: Annotated[float, Field(ge=0, le=5000)]
+
+
+class ComboBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: ComboName
+    items: Annotated[list[ComboItem], Field(min_length=1, max_length=20)]
+
+
+class ComboLogBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    day: date
+    meal: Meal
+
+
 class GoalBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     target_kg: Annotated[float, Field(ge=20, le=300)] | None = None
@@ -701,7 +725,43 @@ def create_app(
             "items": nutrition.items(user.account_id),
             "incomplete": day.isoformat() in nutrition.incomplete_days(user.account_id),
             "energy": _jsonable(e),
+            "combos": nutrition.combos(user.account_id),
         }
+
+    # ------------------------------------------------------------ 常用组合（food-photo PR A）
+    @app.get("/api/food/combos")
+    async def list_combos(request: Request) -> Any:
+        return nutrition.combos(current(request).account_id)
+
+    @app.post("/api/food/combos")
+    async def add_combo(request: Request, body: ComboBody) -> Any:
+        user = current(request)
+        try:
+            combo_id = nutrition.add_combo(
+                user.account_id, body.name, [i.model_dump() for i in body.items]
+            )
+        except OverflowError:
+            return JSONResponse({"detail": "too_many_combos"}, status_code=409)
+        return JSONResponse(nutrition.combo(user.account_id, combo_id), status_code=201)
+
+    @app.post("/api/food/combos/{combo_id}/log")
+    async def log_combo(request: Request, combo_id: int, body: ComboLogBody) -> Any:
+        user = current(request)
+        try:
+            nutrition.combo(user.account_id, combo_id)
+        except KeyError:
+            raise HTTPException(404, "not found") from None
+        editable(user, body.day)
+        ids = nutrition.log_combo(user.account_id, combo_id, body.day, body.meal)
+        return JSONResponse({"log_ids": ids}, status_code=201)
+
+    @app.delete("/api/food/combos/{combo_id}")
+    async def delete_combo(request: Request, combo_id: int) -> Response:
+        try:
+            nutrition.delete_combo(current(request).account_id, combo_id)
+        except KeyError:
+            raise HTTPException(404, "not found") from None
+        return Response(status_code=204)
 
     @app.post("/api/food/log")
     async def add_log(request: Request, body: LogBody) -> Any:

@@ -3,6 +3,7 @@ ingest 的 rebuild 和范围删除不会动它们（docs/specs/nutrition-weight.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -12,6 +13,7 @@ MEALS = ("breakfast", "lunch", "dinner", "snack")
 DEFAULT_WEEKLY_RATE = 0.5
 DEFAULT_EAT_BACK_PCT = 50
 EAT_BACK_CHOICES = (0, 25, 50, 75, 100)
+MAX_COMBOS = 30
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS food_item (
@@ -23,6 +25,9 @@ CREATE TABLE IF NOT EXISTS food_log (
     food_item_id INTEGER, name TEXT NOT NULL, servings REAL NOT NULL, kcal REAL NOT NULL,
     protein_g REAL, fat_g REAL, carbs_g REAL, created_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS food_log_day ON food_log (account_id, day);
+CREATE TABLE IF NOT EXISTS food_combo (
+    id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL, name TEXT NOT NULL,
+    items TEXT NOT NULL, use_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS food_day (
     account_id INTEGER NOT NULL, day TEXT NOT NULL, incomplete INTEGER NOT NULL,
     PRIMARY KEY (account_id, day));
@@ -211,6 +216,72 @@ class NutritionStore:
             self.db.execute(
                 "DELETE FROM food_item WHERE id = ? AND account_id = ?", (item_id, account_id)
             )
+
+    # ------------------------------------------------------------ 常用组合（food-photo PR A）
+    def _combo(self, row: Any) -> dict[str, Any]:
+        items = json.loads(row["items"])
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "items": items,
+            "kcal": sum(float(i["kcal"]) for i in items),
+            "use_count": row["use_count"],
+        }
+
+    def combos(self, account_id: int) -> list[dict[str, Any]]:
+        """该账号的常用组合，按使用次数（多的在前）、id 排序。"""
+        rows = self.db.execute(
+            "SELECT * FROM food_combo WHERE account_id = ? ORDER BY use_count DESC, id",
+            (account_id,),
+        ).fetchall()
+        return [self._combo(r) for r in rows]
+
+    def combo(self, account_id: int, combo_id: int) -> dict[str, Any]:
+        row = self.db.execute(
+            "SELECT * FROM food_combo WHERE id = ? AND account_id = ?", (combo_id, account_id)
+        ).fetchone()
+        if row is None:
+            raise KeyError(combo_id)
+        return self._combo(row)
+
+    def add_combo(self, account_id: int, name: str, items: list[dict[str, Any]]) -> int:
+        """新建组合。items = [{name, kcal}]；超过 30 个时抛 OverflowError（校验在 API 层）。"""
+        count = self.db.execute(
+            "SELECT COUNT(*) FROM food_combo WHERE account_id = ?", (account_id,)
+        ).fetchone()[0]
+        if count >= MAX_COMBOS:
+            raise OverflowError("too many combos")
+        clean = [{"name": str(i["name"]), "kcal": float(i["kcal"])} for i in items]
+        with self.db:
+            cur = self.db.execute(
+                "INSERT INTO food_combo (account_id, name, items, created_at) VALUES (?, ?, ?, ?)",
+                (account_id, name, json.dumps(clean, ensure_ascii=False), _now()),
+            )
+        assert cur.lastrowid is not None
+        return cur.lastrowid
+
+    def delete_combo(self, account_id: int, combo_id: int) -> None:
+        """删除组合；已记录的饮食不受影响。不属于该账号 → KeyError。"""
+        self.combo(account_id, combo_id)
+        with self.db:
+            self.db.execute(
+                "DELETE FROM food_combo WHERE id = ? AND account_id = ?", (combo_id, account_id)
+            )
+
+    def log_combo(self, account_id: int, combo_id: int, day: date | str, meal: str) -> list[int]:
+        """把组合里每样食物各记一条 food_log（servings = 1），use_count + 1，返回新记录的 id。"""
+        combo = self.combo(account_id, combo_id)
+        if meal not in MEALS:
+            raise ValueError(f"invalid meal {meal!r}")
+        ids = [
+            self.add_log(account_id, day, meal, i["name"], float(i["kcal"])) for i in combo["items"]
+        ]
+        with self.db:
+            self.db.execute(
+                "UPDATE food_combo SET use_count = use_count + 1 WHERE id = ? AND account_id = ?",
+                (combo_id, account_id),
+            )
+        return ids
 
     # ------------------------------------------------------------ "这天没记全"
     def set_incomplete(self, account_id: int, day: date | str, incomplete: bool) -> None:

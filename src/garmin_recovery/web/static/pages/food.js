@@ -44,12 +44,25 @@ export function render(state, data) {
     const rows = data.logs.filter((x) => x.meal === m).map((x) => f.editing === x.id ? editor(f, x) : `
       <div class="meal"><span class="k"></span><button class="link" data-edit-log="${x.id}" title="点击修改">${esc(x.name)}${x.servings !== 1 ? ` <span class="act-meta">× ${x.servings}</span>` : ""}</button>
         <span class="num">${round(x.kcal)} kcal <button class="x" data-del-log="${x.id}" aria-label="删除">×</button></span></div>`).join("");
-    return `<div class="meal"><span class="k">${name}</span><span class="act-meta">${e.meals[m].count ? "" : "还没有记录"}</span><span class="num">${e.meals[m].count ? round(e.meals[m].kcal) + " kcal" : ""}</span></div>${rows}`;
+    return `<div class="meal"><span class="k">${name}</span><span class="act-meta">${e.meals[m].count ? `<button class="link" data-save-combo="${m}">存为组合</button>` : "还没有记录"}</span><span class="num">${e.meals[m].count ? round(e.meals[m].kcal) + " kcal" : ""}</span></div>${rows}`;
   }).join("");
 
   const items = data.items.map((it) => `<button class="chip" data-add-item="${it.id}" title="${esc(it.serving_desc || "")}">${esc(it.name)} · ${round(it.kcal_per_serving)}</button>`).join("")
-    || '<p class="reason">手动记录时勾选"存为常用"，以后点一下就能添加</p>';
+    ;
   const servingOpts = SERVINGS.map((v) => `<option value="${v}" ${v === 1 ? "selected" : ""}>${v} 份</option>`).join("") + '<option value="custom">自定义…</option>';
+
+  const mealSeg = `<div class="seg" role="group" aria-label="餐别">${Object.entries(MEAL_NAMES).map(([m, n]) => `<button type="button" data-meal="${m}" aria-pressed="${f.meal === m}">${n}</button>`).join("")}</div>`;
+  const combos = (data.combos || []).map((c) => `<span class="combo"><button class="chip" data-log-combo="${c.id}" title="${esc(c.items.map((i) => i.name).join("、"))}">${esc(c.name)} · ${round(c.kcal)}</button><button class="x" data-del-combo="${c.id}" aria-label="删除组合 ${esc(c.name)}">×</button></span>`).join("");
+  const manual = f.manual ? `
+      <form class="add-form" id="logForm">
+        <input id="logName" placeholder="吃了什么" maxlength="80" autocomplete="off">
+        <div class="row" style="flex-wrap:nowrap;gap:8px"><input id="logKcal" type="number" inputmode="numeric" min="0" max="10000" placeholder="卡路里" style="flex:1;min-width:0">
+          <select id="logServings">${servingOpts}</select></div>
+        <label class="check"><input type="checkbox" id="saveItem"> 存为常用</label>
+        <div class="err" id="logErr"></div>
+        <button type="submit" class="primary">记录到${MEAL_NAMES[f.meal]}</button>
+        <button type="button" class="more" data-manual>收起</button>
+      </form>` : "";
 
   return `
   <div class="page-head"><h1>饮食</h1><select id="foodDay" data-food-day aria-label="日期">${days}</select></div>
@@ -65,24 +78,22 @@ export function render(state, data) {
       ${e.eat_back_kcal > 0 ? `<p class="sub">今天运动多消耗 ${round(e.extra_exercise_kcal)} → 可多吃 ${round(e.eat_back_kcal)}</p>` : ""}
       ${e.floor_applied ? '<p class="reason">目标减重速度过快，已按安全下限给出建议</p>' : ""}
       ${e.calibration_reason ? "" : '<p class="reason">建议摄入已按你的实际体重变化校准</p>'}
-      ${hint}
-      <div style="margin-top:8px">${meals}</div>
-      <div class="set"><span class="k">这天没记全<small>打开后这天不计入缺口和校准</small></span><button class="toggle ${data.incomplete ? "" : "off"}" data-incomplete aria-pressed="${data.incomplete}" aria-label="这天没记全"></button></div>
+    </section>
+    <section class="card" id="foodActions">
+      <h2>记录到</h2>
+      ${mealSeg}
+      <div class="foods" style="margin-top:12px">${combos}${items}${f.manual ? "" : '<button class="chip add-chip" data-manual>+ 手动添加</button>'}</div>
+      ${combos || data.items.length ? "" : '<p class="reason">点"+ 手动添加"记录；某一餐记好后可以"存为组合"，以后一键记录</p>'}
+      ${manual}
     </section>
     <section class="card">
-      <h2>记录一餐</h2>
-      <form class="add-form" id="logForm">
-        <div class="seg" role="group" aria-label="餐别">${Object.entries(MEAL_NAMES).map(([m, n]) => `<button type="button" data-meal="${m}" aria-pressed="${f.meal === m}">${n}</button>`).join("")}</div>
-        <input id="logName" placeholder="吃了什么" maxlength="80" autocomplete="off">
-        <div class="row" style="flex-wrap:nowrap;gap:8px"><input id="logKcal" type="number" inputmode="numeric" min="0" max="10000" placeholder="卡路里" style="flex:1;min-width:0">
-          <select id="logServings">${servingOpts}</select></div>
-        <label class="check"><input type="checkbox" id="saveItem"> 存为常用</label>
-        <div class="err" id="logErr"></div>
-        <button type="submit" class="primary">记录到${MEAL_NAMES[f.meal]}</button>
-      </form>
-      <h2 style="margin-top:16px">常用食物 · 点一下记到${MEAL_NAMES[f.meal]}（份数用上面选的）</h2>
-      <div class="foods">${items}</div>
-      <h2 style="margin-top:18px">记录体重</h2>
+      <h2>各餐记录</h2>
+      ${hint}
+      ${meals}
+      <div class="set"><span class="k">这天没记全<small>打开后这天不计入缺口和预计天数</small></span><button class="toggle ${data.incomplete ? "" : "off"}" data-incomplete aria-pressed="${data.incomplete}" aria-label="这天没记全"></button></div>
+    </section>
+    <section class="card">
+      <h2>记录体重</h2>
       <form class="row" id="weightForm" style="flex-wrap:nowrap;gap:8px">
         <input id="weightKg" type="number" inputmode="decimal" step="0.1" min="20" max="300" placeholder="体重 kg" style="flex:1;min-width:0">
         <button type="submit" class="add">记录</button>
