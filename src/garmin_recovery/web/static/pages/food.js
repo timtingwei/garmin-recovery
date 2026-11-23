@@ -25,6 +25,7 @@ function editor(f, x) {
       <span class="act-meta">kcal</span>
     </div>
     <p class="act-meta">只改份数时，卡路里会按比例自动换算</p>
+    <div class="err" id="editErr"></div>
     <div class="row" style="justify-content:flex-start;gap:8px"><button class="add" data-save-log="${x.id}">保存</button><button class="more" style="width:auto;margin:0;padding:6px 14px" data-cancel-edit>取消</button></div>
   </div>`;
 }
