@@ -350,18 +350,20 @@ function photoClick(t) {
   const flow = state.food.photo;
   if (!flow) return;
   if (t.hasAttribute("data-photo-close")) { state.food.photo = null; return render(); }
+  // 保存中、或已有条目保存成功后，结果不能再被替换或修改（Codex PR 36）：已保存的条目锁定
+  const locked = flow.saving || flow.items.some((it) => it.saved);
   if (d.photoDel != null) { flow.images.splice(+d.photoDel, 1); return render(); }
-  if (t.hasAttribute("data-photo-back")) { flow.step = "capture"; flow.err = ""; return render(); }
+  if (t.hasAttribute("data-photo-back")) { if (locked) return; flow.step = "capture"; flow.err = ""; return render(); }
   if (t.hasAttribute("data-photo-go")) return recognizePhotos();
   if (d.photoSize || d.photoShare) {
     const [i, v] = (d.photoSize || d.photoShare).split(":");
-    if (flow.items[+i].manualKcal != null) return;  // 手动改过热量后份量按钮不再生效（规格 B1）
+    if (flow.saving || flow.items[+i].saved || flow.items[+i].manualKcal != null) return;  // 手动改过热量后份量按钮不再生效（规格 B1）
     flow.items[+i][d.photoSize ? "size" : "share"] = +v;
     return render();
   }
   if (flow.saving) return;  // 保存过程中不允许再改
-  if (d.photoRemove != null) { flow.items.splice(+d.photoRemove, 1); return render(); }
-  if (t.hasAttribute("data-photo-add")) { flow.items.push(photo.blankItem()); return render(); }
+  if (d.photoRemove != null) { if (flow.items[+d.photoRemove].saved) return; flow.items.splice(+d.photoRemove, 1); return render(); }
+  if (t.hasAttribute("data-photo-add")) { if (locked) return; flow.items.push(photo.blankItem()); return render(); }
   if (t.hasAttribute("data-photo-save")) return savePhotoItems();
 }
 
@@ -397,13 +399,14 @@ async function savePhotoItems() {
   if (items.some((x) => !x.name)) { flow.err = "每一样都要有名字"; return render(); }
   if (items.some((x) => !(x.kcal >= 0 && x.kcal <= 5000))) { flow.err = "热量要在 0–5000 之间"; return render(); }
   const alive = () => state.food.photo === flow && gen === state.gen;
+  const snapshot = flow.items;  // 保存期间结果数组不会被替换（重拍已禁用），这里再保险用快照
   flow.saving = true; flow.err = ""; render();
   try {
     // 已保存成功的项记下来，失败后重试时跳过，不会重复记录
     for (const [i, x] of items.entries()) {
-      if (flow.items[i].saved) continue;
+      if (snapshot[i].saved) continue;
       await fresh(gen, api.addLog({ day, meal, name: x.name, kcal: x.kcal }));
-      flow.items[i].saved = true;
+      snapshot[i].saved = true;
     }
     if (flow.saveCombo) {
       const base = food.MEAL_NAMES[meal], used = new Set((state.food.cache[day]?.combos || []).map((c) => c.name));
@@ -547,6 +550,8 @@ document.addEventListener("input", (e) => {
   const flow = state.food?.photo, t = e.target;
   if (!flow) return;
   if (t.id === "photoHint") flow.hint = t.value;
+  const target = flow.items[+(t.dataset?.photoName ?? t.dataset?.photoKcal)];
+  if (target?.saved || flow.saving) return;  // 已保存的条目不能再改
   if (t.dataset?.photoName != null) flow.items[+t.dataset.photoName].name = t.value;
   if (t.dataset?.photoKcal != null) {
     const v = parseFloat(t.value);

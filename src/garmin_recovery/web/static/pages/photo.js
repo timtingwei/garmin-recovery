@@ -83,30 +83,31 @@ function loadingView(flow) {
 }
 
 function resultView(flow, meal) {
+  const locked = flow.saving || flow.items.some((it) => it.saved);
   const cards = flow.items.map((it, i) => {
-    const kcal = itemKcal(it), edited = it.manualKcal != null;
+    const kcal = itemKcal(it), saved = !!it.saved, edited = it.manualKcal != null || saved;
     const warn = it.confidence === "low" && !it.custom;
     return `<section class="card photo-item ${warn ? "unsure" : ""}">
       <div class="row">
-        <input class="name-in" data-photo-name="${i}" value="${esc(it.name)}" placeholder="食物名" maxlength="80" aria-label="食物名">
-        <span class="kcal-in"><input type="number" inputmode="numeric" min="0" max="5000" data-photo-kcal="${i}" value="${kcal}" aria-label="热量"> kcal</span>
-        <button type="button" class="x" data-photo-remove="${i}" aria-label="删掉这一样">×</button>
+        <input class="name-in" data-photo-name="${i}" value="${esc(it.name)}" placeholder="食物名" maxlength="80" aria-label="食物名" ${saved ? "disabled" : ""}>
+        <span class="kcal-in"><input type="number" inputmode="numeric" min="0" max="5000" data-photo-kcal="${i}" value="${kcal}" aria-label="热量" ${saved ? "disabled" : ""}> kcal</span>
+        ${saved ? '<span class="pill good">已记录</span>' : `<button type="button" class="x" data-photo-remove="${i}" aria-label="删掉这一样">×</button>`}
       </div>
       ${warn ? '<span class="pill warn">不确定，请确认</span>' : ""}
       ${it.hard ? '<p class="reason">这类食物照片很难估，建议称重</p>' : ""}
       ${it.custom ? "" : `
       <div class="row opt"><span class="k">份量</span>${seg(SIZES, it.size, "photo-size", i, edited)}<span class="act-meta">${esc(it.portion)}${it.grams ? ` · 约 ${Math.round(it.grams * it.size)} g` : ""}</span></div>
       ${it.shared ? `<div class="row opt"><span class="k">我吃了</span>${seg(SHARES, it.share, "photo-share", i, edited)}<span class="act-meta">整盘约 ${Math.round((it.grams * it.per100) / 100 * it.size)}</span></div>` : ""}
-      ${edited ? '<p class="act-meta">已手动修改热量，份量按钮不再生效</p>' : ""}`}
+      ${saved ? '<p class="act-meta">已记录，要修改请回到饮食页点这一条</p>' : edited ? '<p class="act-meta">已手动修改热量，份量按钮不再生效</p>' : ""}`}
     </section>`;
   }).join("");
   return `
-  <div class="page-head"><button type="button" class="more back-btn" data-photo-back>‹ 重拍</button><h1>${MEAL_NAMES[meal]} · 识别结果</h1></div>
+  <div class="page-head"><button type="button" class="more back-btn" data-photo-back ${locked ? "disabled" : ""}>‹ 重拍</button><h1>${MEAL_NAMES[meal]} · 识别结果</h1></div>
   <p class="reason">份量不对点"小 / 中 / 大"；一盘菜大家一起吃的，选"我吃了多少"；热量也可以直接改。</p>
   <div class="grid food">
     ${cards || '<section class="card"><p class="reason">没有识别出食物，可以点"漏了一样"手动添加</p></section>'}
     <section class="card">
-      <button type="button" class="chip add-chip" data-photo-add>+ 漏了一样</button>
+      <button type="button" class="chip add-chip" data-photo-add ${locked ? "disabled" : ""}>+ 漏了一样</button>
       <div class="row total-row"><span>合计</span><span><span class="big" id="photoTotal">${totalKcal(flow.items).toLocaleString()}</span> kcal</span></div>
       <label class="check"><input type="checkbox" id="photoCombo" ${flow.saveCombo ? "checked" : ""}> 存为常用组合，下次一键记录</label>
       <div class="err">${esc(flow.err)}</div>
