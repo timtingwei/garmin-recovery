@@ -91,7 +91,7 @@ export function render(state, data) {
       <h2>各餐记录</h2>
       ${hint}
       ${meals}
-      <div class="set"><span class="k">这天没记全<small>打开后这天不计入缺口和预计天数</small></span><button class="toggle ${data.incomplete ? "" : "off"}" data-incomplete aria-pressed="${data.incomplete}" aria-label="这天没记全"></button></div>
+      <div class="set"><span class="k">这天没记全<small>打开后这天不计入校准和预计天数</small></span><button class="toggle ${data.incomplete ? "" : "off"}" data-incomplete aria-pressed="${data.incomplete}" aria-label="这天没记全"></button></div>
     </section>
     <section class="card">
       <h2>记录体重</h2>
