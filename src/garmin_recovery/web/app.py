@@ -326,6 +326,19 @@ def create_app(
         ]
         return JSONResponse({"detail": errors}, status_code=422)
 
+    # ------------------------------------------------------------ 网页文件不长期缓存
+    @app.middleware("http")
+    async def no_stale_frontend(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        """首页、/static/*、算法说明页：Cache-Control: no-cache，浏览器每次先问服务器有没有更新
+        （没更新时 304，很快）。否则浏览器按启发式缓存，更新镜像后可能长时间用旧的 JS。"""
+        response = await call_next(request)
+        path = request.url.path
+        if path == "/" or path.startswith("/static/") or path == "/algorithms.html":
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
     # ------------------------------------------------------------ 认证中间件
     @app.middleware("http")
     async def auth(
