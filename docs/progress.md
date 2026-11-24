@@ -33,4 +33,4 @@
 - NAS 更新方式：拉镜像 → 删除 Docker 容器 → 用同一份 YAML 重建应用（Container Station 2.x，见 docs/deploy.md）
 
 ## 下一步要决定的事
-- 是否扩展为多机模式，以及多机下的分工方式（见 docs/workflow.md）
+- （无）。2026-11-24 已决定：按项目分配机器，Codex 统一审查，不做多机接力
