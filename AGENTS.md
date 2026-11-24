@@ -19,7 +19,7 @@
 - 类型检查: uv run mypy src
 
 ## 工作流程
-4 个 Agent 分机协作：Lead（电脑 A）、Implementer（电脑 B）、Tester（电脑 C）、Reviewer（Codex）。
+按项目分配：本项目开发机上的 Claude Code 依次扮演 Lead、Tester（test-writer 子代理）、Implementer，Reviewer 为 Codex（见 docs/workflow.md）。
 **开始工作前先确认自己的角色，阅读 docs/progress.md（全局进度）、docs/workflow.md 和 docs/roles/<角色>.md。**
 1. 新功能先在 docs/specs/ 写规格（模板 docs/specs/_template.md），人审核后再开发
 2. Tester 先写测试（确认失败）→ Implementer 写实现直到通过 → Codex 审查 → Tester 验收 → Lead 冒烟测试
