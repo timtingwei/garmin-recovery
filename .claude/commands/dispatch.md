@@ -14,3 +14,4 @@ argument-hint: <spec 文件路径>
    - 标签：stage:tests
 5. 如果有 Tester 需要的脱敏样例，确认 tests/fixtures/structure/ 已经在 main 上
 6. 输出 Issue 链接
+7. 在 docs/progress.md 的"进行中"表里加一行（功能、规格、Issue、stage:tests）
