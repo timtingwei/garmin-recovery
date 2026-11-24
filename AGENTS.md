@@ -20,7 +20,7 @@
 
 ## 工作流程
 4 个 Agent 分机协作：Lead（电脑 A）、Implementer（电脑 B）、Tester（电脑 C）、Reviewer（Codex）。
-**开始工作前先确认自己的角色，并阅读 docs/workflow.md 和 docs/roles/<角色>.md。**
+**开始工作前先确认自己的角色，阅读 docs/progress.md（全局进度）、docs/workflow.md 和 docs/roles/<角色>.md。**
 1. 新功能先在 docs/specs/ 写规格（模板 docs/specs/_template.md），人审核后再开发
 2. Tester 先写测试（确认失败）→ Implementer 写实现直到通过 → Codex 审查 → Tester 验收 → Lead 冒烟测试
 3. 每个功能一个分支 feat/<name>，通过 PR 合并到 main，不直接推 main

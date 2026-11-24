@@ -7,3 +7,4 @@
 - 只有你能接触真实数据（data/）和 Garmin token。给其他角色的测试数据必须先用 scripts/redact_fixtures.py 脱敏
 - 发现规格写错时：修改规格，在 Issue 里说明改了什么，并 @ 受影响的角色
 - 看板总览：`gh issue list --state open`
+- 维护 docs/progress.md：派发规格、合并 PR、新增待办或已知问题时更新

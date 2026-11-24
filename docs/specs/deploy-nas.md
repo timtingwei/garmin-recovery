@@ -1,6 +1,6 @@
 # 规格：部署到家庭 NAS（deploy-nas）
 
-- 状态：已审核（2026-11-21）
+- 状态：已完成（2026-11-21，PR #16 #18 #20 #21）
 - 分支：feat/deploy-nas
 - 依赖：web（serve 命令）、ingest-garmin（sync 命令）
 - 相关：ADR-005

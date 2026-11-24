@@ -1,6 +1,6 @@
 # 规格：饮食记录与减重分析（nutrition-weight）
 
-- 状态：已审核（2026-11-21）
+- 状态：已完成（2026-11-21，PR #14 #17）
 - 分支：feat/nutrition-weight
 - 依赖：ingest-garmin（已合并，提供消耗和 Garmin 体重）、web（登录、API 框架、饮食页外壳）
 - 相关：ADR-003（多用户）；设计依据 docs/design/ui-mockup.html（饮食页、今日页热量环、趋势页热量缺口和体重图）

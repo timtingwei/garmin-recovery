@@ -1,6 +1,6 @@
 # 规格：网页、登录与 API（web）
 
-- 状态：已审核（2026-11-21），部署细节见 ADR-005 和 docs/specs/deploy-nas.md
+- 状态：已完成（2026-11-21，PR #10 #12），部署细节见 ADR-005 和 docs/specs/deploy-nas.md
 - 分支：feat/web
 - 依赖：ingest-garmin（已合并）、metrics（指标）；饮食页的数据接口在 nutrition-weight 规格
 - 相关：ADR-001（Web + PWA）、ADR-003（多用户）、ADR-004（技术栈）

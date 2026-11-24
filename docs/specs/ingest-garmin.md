@@ -1,6 +1,6 @@
 # 规格：Garmin 数据获取与本地存储
 
-- 状态：已审核（2026-11-20）
+- 状态：已完成（2026-11-21，PR #3）
 - 分支：feat/ingest-garmin
 - 相关决策：ADR-001（Web + PWA）、ADR-002（中国区 + python-garminconnect）、ADR-003（多用户）
 - 已有数据：`scripts/backfill_raw.py` 已把原始 JSON 存在 data/raw/<账号>/，本模块要支持直接导入这些文件

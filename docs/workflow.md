@@ -58,6 +58,7 @@
                  → 全量测试、lint、类型检查、逐条核对验收标准是否被测试覆盖，结论写进 PR，标签 → stage:smoke
 9. [Lead]        /smoke <PR号>  → 在电脑 A 用真实数据跑一遍，对照规格检查，标签 → stage:merge
 10. [人]         在 GitHub 上 Squash and merge
+11. [Lead]        合并后把规格状态改为"已完成"（注明 PR 号），并更新 docs/progress.md
 ```
 
 **同一时刻一个分支只有一个角色在提交**，标签就是"接力棒"，不是自己的阶段就不要往这个分支推送。
@@ -86,5 +87,6 @@ git config user.email "<自己的邮箱>"
 
 ## 规则
 - main 只通过 PR 更新。本地钩子会拦截直推；私有仓库在 GitHub 免费版上无法开启服务端分支保护，所以每台电脑都要启用钩子
+- 每次开工前先读 `docs/progress.md`，再看 `gh issue list`；进度以这两处为准，不依赖某台电脑上 Claude 的记忆
 - 每次开工前先 `git pull`，切到对应分支后再 `git pull`
 - 两个角色意见不一致时，加 `blocked` 标签并 @ 仓库所有者，由人来决定
