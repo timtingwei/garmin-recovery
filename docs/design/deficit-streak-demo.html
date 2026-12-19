@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>样稿：今日缺口 · 连续达成 · 月历</title>
+<style>
+:root {
+  --bg: #f3f5f6; --surface: #fff; --surface-2: #e9eef0; --line: #d6dee2;
+  --fg: #16232b; --muted: #5f707a; --accent: #1f6f8b; --accent-soft: #d3e7ee;
+  --good: #2e9a5b; --good-soft: #d6efe0; --warn: #d39b1c; --warn-soft: #f6ead0; --bad: #d1493f; --bad-soft: #f6dcd9;
+  --flame: #e8772e; --flame-soft: #fbe5d5;
+  --font-body: "PingFang SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-num: "SF Pro Display", "Segoe UI", system-ui, sans-serif;
+  --radius: 14px;
+}
+@media (prefers-color-scheme: dark) { :root {
+  --bg: #0f171c; --surface: #172229; --surface-2: #1f2d35; --line: #2a3a43;
+  --fg: #e6eef1; --muted: #8fa2ac; --accent: #5cb3cf; --accent-soft: #1d3a46;
+  --good: #4cc07c; --good-soft: #1b3a28; --warn: #e5b13c; --warn-soft: #3a3120; --bad: #ec6a5f; --bad-soft: #3d2220;
+  --flame: #f08c45; --flame-soft: #3d2a1c; color-scheme: dark } }
+* { box-sizing: border-box }
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 15px; line-height: 1.5 }
+.num { font-family: var(--font-num); font-variant-numeric: tabular-nums }
+.wrap { max-width: 440px; margin: 0 auto; padding: 12px 16px 40px }
+.demo { background: var(--surface-2); border-radius: 10px; padding: 10px 12px; font-size: 13px; color: var(--muted); margin-bottom: 14px }
+.demo b { color: var(--fg) }
+.seg { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px }
+.seg button { border: 1px solid var(--line); background: var(--surface); color: var(--fg); border-radius: 999px; padding: 4px 10px; font: inherit; font-size: 13px; cursor: pointer }
+.seg button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff }
+h2 { font-size: 13px; font-weight: 600; color: var(--muted); letter-spacing: .04em; margin: 22px 2px 8px }
+.card { background: var(--surface); border-radius: var(--radius); padding: 16px; margin-bottom: 12px; box-shadow: 0 1px 0 var(--line) }
+.card-title { display: flex; justify-content: space-between; align-items: baseline; font-weight: 600; margin-bottom: 10px }
+.card-title small { font-weight: 400; color: var(--muted); font-size: 12px }
+
+/* 连续达成 */
+.streak { position: relative; overflow: hidden }
+.streak-top { display: flex; align-items: center; gap: 14px }
+.flame { width: 58px; height: 58px; border-radius: 50%; display: grid; place-items: center; background: var(--flame-soft); flex: none; font-size: 30px; transition: transform .4s }
+.flame.cold { background: var(--surface-2); filter: grayscale(1); opacity: .7 }
+.flame.pop { animation: pop .7s ease-out }
+@keyframes pop { 0% { transform: scale(.6) } 60% { transform: scale(1.18) } 100% { transform: scale(1) } }
+.streak-num { font-size: 34px; font-weight: 700; line-height: 1 }
+.streak-num span { font-size: 15px; font-weight: 500; margin-left: 2px }
+.streak-msg { font-size: 14px; color: var(--muted); margin-top: 4px }
+.week { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin-top: 14px; text-align: center; font-size: 11px; color: var(--muted) }
+.dot { width: 28px; height: 28px; margin: 4px auto 0; border-radius: 50%; display: grid; place-items: center; font-size: 13px; border: 2px solid transparent }
+.dot.ok { background: var(--good); color: #fff }
+.dot.miss { background: var(--surface-2); color: var(--muted) }
+.dot.none { border: 2px dashed var(--line) }
+.dot.today { border: 2px solid var(--accent); color: var(--accent); font-weight: 700 }
+.dot.today.ok { border-color: var(--good) }
+.mile { margin-top: 14px; font-size: 13px; color: var(--muted) }
+.bar { height: 8px; border-radius: 999px; background: var(--surface-2); overflow: hidden; margin-top: 6px }
+.bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--flame), #f2b33d); border-radius: 999px; transition: width .6s }
+.badges { display: flex; gap: 8px; margin-top: 12px }
+.badge { flex: 1; text-align: center; font-size: 11px; color: var(--muted); padding: 6px 0; border-radius: 10px; background: var(--surface-2) }
+.badge b { display: block; font-size: 18px; filter: grayscale(1); opacity: .45 }
+.badge.got { background: var(--flame-soft); color: var(--fg) }
+.badge.got b { filter: none; opacity: 1 }
+.confetti { position: absolute; inset: 0; pointer-events: none }
+.confetti i { position: absolute; top: -10px; width: 7px; height: 11px; border-radius: 2px; opacity: 0; animation: fall 1.6s ease-in forwards }
+@keyframes fall { 0% { opacity: 1; transform: translateY(0) rotate(0) } 100% { opacity: 0; transform: translateY(220px) rotate(540deg) } }
+
+/* 今日缺口 */
+.big { display: flex; align-items: baseline; gap: 8px }
+.big .num { font-size: 36px; font-weight: 700; line-height: 1.1 }
+.big .lab { color: var(--muted) }
+.over .num { color: var(--bad) }
+.rows { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin-top: 12px; font-size: 14px }
+.rows dt { color: var(--muted) }
+.rows dd { margin: 0; text-align: right }
+.meter { position: relative; height: 10px; border-radius: 999px; background: var(--surface-2); margin: 14px 0 4px }
+.meter i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 999px; background: var(--good) }
+.meter b { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--fg); opacity: .5 }
+.meter-lab { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted) }
+.tip { margin-top: 12px; padding: 10px 12px; border-radius: 10px; font-size: 14px }
+.tip.good { background: var(--good-soft) }
+.tip.warn { background: var(--warn-soft) }
+.tip.bad { background: var(--bad-soft) }
+.btn { display: block; width: 100%; margin-top: 12px; padding: 10px; border: 0; border-radius: 10px; background: var(--accent); color: #fff; font: inherit; font-weight: 600 }
+
+/* 月历 */
+.cal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px }
+.cal-head button { border: 0; background: var(--surface-2); color: var(--fg); width: 30px; height: 30px; border-radius: 50%; font-size: 16px; cursor: pointer }
+.cal-sum { display: flex; gap: 10px; margin-bottom: 12px }
+.cal-sum div { flex: 1; background: var(--surface-2); border-radius: 10px; padding: 8px; text-align: center; font-size: 12px; color: var(--muted) }
+.cal-sum b { display: block; font-size: 20px; color: var(--fg) }
+.cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; text-align: center }
+.cal .wd { font-size: 11px; color: var(--muted) }
+.cal .c { aspect-ratio: 1; border-radius: 9px; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 13px; cursor: pointer; border: 0; font-family: inherit; color: inherit; background: transparent; padding: 0 }
+.cal .c small { font-size: 9px; line-height: 1; margin-top: 1px; opacity: .8 }
+.cal .ok { background: var(--good); color: #fff }
+.cal .near { background: var(--good-soft) }
+.cal .miss { background: var(--surface-2); color: var(--muted) }
+.cal .none { border: 1.5px dashed var(--line); color: var(--muted) }
+.cal .future { color: var(--line); cursor: default }
+.cal .today { outline: 2px solid var(--accent); outline-offset: 1px }
+.cal .sel { box-shadow: 0 0 0 2px var(--fg) inset }
+.legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--muted); margin-top: 12px }
+.legend i { display: inline-block; width: 12px; height: 12px; border-radius: 4px; vertical-align: -2px; margin-right: 4px }
+.detail { margin-top: 12px; font-size: 14px; background: var(--surface-2); border-radius: 10px; padding: 10px 12px; min-height: 44px }
+.note { font-size: 12px; color: var(--muted); margin-top: 8px }
+
+.same { opacity: .55 }
+.tag { font-size: 11px; font-weight: 500; color: var(--muted); background: var(--surface-2); border-radius: 6px; padding: 1px 6px; margin-left: 6px }
+.rings { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; text-align: center; font-size: 12px; color: var(--muted) }
+.rings svg { width: 100%; max-width: 76px; display: block; margin: 0 auto 4px }
+.rings text { font-family: var(--font-num); font-size: 15px; font-weight: 700; fill: var(--fg) }
+.rings text.s { font-size: 8px; font-weight: 400; fill: var(--muted) }
+.mini { display: flex; justify-content: space-between; font-size: 14px; color: var(--muted) }
+.mini b { color: var(--fg); font-size: 18px }
+.btns { display: flex; gap: 8px; margin-top: 12px }
+.btns .btn { margin-top: 0 }
+.btn.ghost { background: var(--surface-2); color: var(--fg) }
+.btn.done { background: var(--good) }
+.toast { position: fixed; left: 50%; top: 18px; transform: translateX(-50%); background: var(--surface); box-shadow: 0 6px 24px rgba(0,0,0,.18); border-radius: 14px; padding: 12px 16px; font-weight: 600; z-index: 9; display: flex; gap: 10px; align-items: center; animation: drop .5s ease-out; white-space: nowrap }
+.toast button { border: 0; background: none; color: var(--muted); font-size: 18px; cursor: pointer }
+@keyframes drop { from { transform: translate(-50%, -30px); opacity: 0 } }
+.page-confetti { position: fixed; inset: 0; pointer-events: none; z-index: 8 }
+.page-confetti i { position: absolute; top: -10px; width: 8px; height: 12px; border-radius: 2px; opacity: 0; animation: fall2 2s ease-in forwards }
+@keyframes fall2 { 0% { opacity: 1; transform: translateY(0) rotate(0) } 100% { opacity: 0; transform: translateY(80vh) rotate(720deg) } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="demo">
+    <b>样稿（假数据）</b>：切换场景，再点缺口卡片里的<b>"今天吃完了"</b>试试（"记录饮食"会模拟多吃 150）。灰色卡片是今日页原有内容，<b>不变</b>，只是标出新卡片的位置。
+    <div class="seg" id="seg">
+      <button data-s="progress" aria-pressed="true">晚上·缺口够了</button>
+      <button data-s="over">吃超了</button>
+      <button data-s="milestone">再达成 1 天满 7 天</button>
+      <button data-s="broken">昨天断了</button>
+      <button data-s="morning">第二天早上（昨天忘了点）</button>
+    </div>
+  </div>
+
+  <h2>今日页</h2>
+  <section class="card" id="rings"></section>
+  <section class="card same"><div class="card-title">恢复详情<span class="tag">不变</span></div><div class="mini"><span>HRV <b class="num">42</b> ms</span><span>静息心率 <b class="num">58</b></span><span>睡眠表现 <b class="num">88%</b></span></div></section>
+  <section class="card same"><div class="card-title">负荷<span class="tag">不变</span></div><div class="mini"><span>今日负荷 <b class="num">9.6</b></span><span>建议 <b class="num">10–14</b></span></div></section>
+  <section class="card same"><div class="card-title">睡眠<span class="tag">不变</span></div><div class="mini"><span>昨晚 <b class="num">7.2</b> h</span><span>需求 <b class="num">7.8</b> h</span></div></section>
+  <section class="card same"><div class="card-title">减重进度<span class="tag">不变</span></div><div class="mini"><span>距目标还差 <b class="num">4.3</b> kg</span><span>约 <b class="num">95</b> 天</span></div></section>
+  <section class="card" id="deficit"></section>
+  <section class="card streak" id="streak"></section>
+
+  <h2>趋势页 · 缺口月历</h2>
+  <section class="card" id="calendar"></section>
+</div>
+
+<script>
+const D = 550; // 目标缺口
+// burn = 预计全天消耗 P（新口径：非运动消耗 + 平时运动 + 吃回比例 × 运动差）
+const STATES = {
+  progress:  { eaten: 1580, burn: 2180, streak: 4, best: 9, week: ["ok","ok","miss","ok","ok","ok","today"] },
+  over:      { eaten: 2080, burn: 2520, streak: 4, best: 9, week: ["ok","ok","miss","ok","ok","ok","today"] },
+  milestone: { eaten: 1560, burn: 2200, streak: 6, best: 6, week: ["ok","ok","ok","ok","ok","ok","today"] },
+  broken:    { eaten: 1100, burn: 2150, streak: 0, best: 6, week: ["ok","ok","ok","ok","ok","miss","today"] },
+  morning:   { eaten: 0,    burn: 2150, streak: 5, best: 9, week: ["ok","ok","miss","ok","ok","ok","today"], late: true },
+};
+const KCAL_PER_STEP = 0.042;
+const MILES = [3, 7, 14, 30];
+const fmt = n => Math.round(n).toLocaleString("zh-CN");
+let state = "progress", clicked = false, sel = null;
+
+function calc(s) {
+  const budget = s.burn - D;            // 今日可吃额度 = P − 目标缺口
+  const left = budget - s.eaten;        // 还可以吃（负数 = 超出）
+  const deficit = s.burn - s.eaten;     // 今天结束时预计缺口
+  const met = clicked && deficit >= D;  // 今天达成 = 点了"今天吃完了" 且 缺口够
+  return { budget, left, deficit, met };
+}
+
+function ring(label, val, sub, pct, color) {
+  const r = 30, c = 2 * Math.PI * r;
+  return `<div><svg viewBox="0 0 76 76"><circle cx="38" cy="38" r="${r}" fill="none" stroke="var(--surface-2)" stroke-width="7"/>
+    <circle cx="38" cy="38" r="${r}" fill="none" stroke="${color}" stroke-width="7" stroke-linecap="round"
+      stroke-dasharray="${c * Math.min(1, pct)} ${c}" transform="rotate(-90 38 38)"/>
+    <text x="38" y="40" text-anchor="middle">${val}</text><text class="s" x="38" y="52" text-anchor="middle">${sub}</text></svg>${label}</div>`;
+}
+function rings(s) {
+  const { budget, left } = calc(s);
+  const over = left < 0;
+  return `<div class="card-title">今日<span class="tag">环不变，第四个环数值跟随新额度</span></div>
+    <div class="rings">
+      ${ring("恢复", "72%", "", .72, "var(--good)")}
+      ${ring("负荷", "9.6", "", 9.6 / 21, "var(--accent)")}
+      ${ring("睡眠", "92%", "", .92, "#5a8fc7")}
+      ${ring("缺口", fmt(Math.abs(left)), over ? "超出" : "还可吃", s.eaten / budget, over ? "var(--bad)" : "var(--good)")}
+    </div>`;
+}
+
+function deficitCard(s) {
+  const { left, deficit, met } = calc(s);
+  const pct = Math.max(0, Math.min(1, deficit / D));
+  let big, tip = "";
+  if (left >= 0) {
+    big = `<div class="big"><span class="lab">还可以吃</span><span class="num">${fmt(left)}</span><span class="lab">kcal</span></div>`;
+    if (met) tip = `<div class="tip good">🎉 今天的缺口目标达成了！</div>`;
+    else if (s.eaten === 0) tip = `<div class="tip good">新的一天，今天可以吃 ${fmt(left)} kcal。</div>`;
+    else tip = `<div class="tip good">照现在的节奏，剩下的控制在 ${fmt(left)} kcal 以内就能达成。吃完了记得点"今天吃完了"。</div>`;
+  } else {
+    const steps = Math.ceil(-left / KCAL_PER_STEP / 100) * 100;
+    big = `<div class="big over"><span class="lab">超出</span><span class="num">${fmt(-left)}</span><span class="lab">kcal</span></div>`;
+    tip = clicked
+      ? `<div class="tip warn">今天差 ${fmt(D - deficit)}，明天继续 💪<br><span class="note">缺口 ${fmt(deficit)} 依然在帮你减重。</span></div>`
+      : `<div class="tip warn">没关系，还能补回来：<b>多走约 ${fmt(steps)} 步</b>（快走约 ${Math.ceil(steps / 100)} 分钟），今天的缺口就能达标。<br><span class="note">走不完也不要紧，缺口 ${fmt(deficit)} 依然在帮你减重。</span></div>`;
+  }
+  const doneBtn = s.eaten > 0
+    ? (clicked ? `<button class="btn done" id="undo">✓ 已点"今天吃完了"（再记吃的会自动取消）</button>`
+               : `<button class="btn done" id="finish">今天吃完了</button>`)
+    : "";
+  return `
+    <div class="card-title">今日缺口 <small>目标 ${D} kcal</small></div>
+    ${big}
+    <div class="meter"><i style="width:${pct * 100}%;background:${deficit >= D ? "var(--good)" : "var(--warn)"}"></i><b style="left:100%"></b></div>
+    <div class="meter-lab"><span>今天结束时预计缺口 <b class="num">${fmt(deficit)}</b></span><span>目标 ${D}</span></div>
+    <dl class="rows">
+      <dt>已吃</dt><dd class="num">${fmt(s.eaten)}</dd>
+      <dt>预计全天消耗</dt><dd class="num">${fmt(s.burn)}</dd>
+      <dt>今日可吃额度</dt><dd class="num">${fmt(s.burn - D)}</dd>
+    </dl>
+    ${tip}
+    <div class="btns"><button class="btn ghost" id="log">记录饮食</button>${doneBtn}</div>`;
+}
+
+function streakCard(s, animate) {
+  const { met } = calc(s);
+  const n = s.streak + (met ? 1 : 0);
+  const next = MILES.find(m => m > n) || n;
+  const prev = [...MILES].reverse().find(m => m <= n) || 0;
+  let msg;
+  if (n === 0) msg = s.best > 0 ? `上次连续 ${s.best} 天，已经证明你做得到。今天达成就重新开始 💪` : "今天达成就是第 1 天";
+  else if (met && MILES.includes(n)) msg = `连续 ${n} 天达成！解锁新徽章，太厉害了 🏅`;
+  else if (met) msg = `今天也做到了，再坚持 ${next - n} 天解锁「${next} 天」徽章`;
+  else msg = `今天达成就是连续第 ${n + 1} 天，加油！`;
+  const wd = ["一", "二", "三", "四", "五", "六", "日"];
+  const week = s.week.map((w, i) => {
+    const t = w === "today";
+    const cls = t ? `dot today ${met ? "ok" : ""}` : `dot ${w}`;
+    const icon = w === "ok" || (t && met) ? "✓" : w === "miss" ? "·" : t ? "今" : "";
+    return `<div>${wd[i]}<div class="${cls}">${icon}</div></div>`;
+  }).join("");
+  const badges = MILES.map(m => `<div class="badge ${n >= m ? "got" : ""}"><b>${m >= 30 ? "🏆" : m >= 14 ? "🥇" : m >= 7 ? "🥈" : "🥉"}</b>${m} 天</div>`).join("");
+  const prog = next === n ? 1 : (n - prev) / (next - prev);
+  return `
+    <div class="confetti" id="confetti"></div>
+    <div class="card-title">连续达成 <small>历史最长 ${Math.max(s.best, n)} 天</small></div>
+    <div class="streak-top">
+      <div class="flame ${n === 0 ? "cold" : ""} ${animate ? "pop" : ""}">🔥</div>
+      <div><div class="streak-num num">${n}<span>天</span></div><div class="streak-msg">${msg}</div></div>
+    </div>
+    <div class="week">${week}</div>
+    <div class="mile">距离「${next} 天」徽章 ${next === n ? "已达成" : `还有 ${next - n} 天`}<div class="bar"><i style="width:${prog * 100}%"></i></div></div>
+    <div class="badges">${badges}</div>`;
+}
+
+const COLORS = ["#e8772e", "#f2b33d", "#2e9a5b", "#1f6f8b", "#d1493f"];
+const bits = n => Array.from({ length: n }, () =>
+  `<i style="left:${Math.random() * 100}%;background:${COLORS[Math.floor(Math.random() * 5)]};animation-delay:${Math.random() * .5}s"></i>`).join("");
+function confetti() { document.getElementById("confetti").innerHTML = bits(36); }
+function pageConfetti() {
+  const box = document.createElement("div"); box.className = "page-confetti"; box.innerHTML = bits(70);
+  document.body.appendChild(box); setTimeout(() => box.remove(), 2800);
+}
+function lateCelebrate(s) {
+  const t = document.createElement("div"); t.className = "toast";
+  t.innerHTML = `<span>🔥 昨天也达成了！连续 ${s.streak} 天</span><button aria-label="关闭">×</button>`;
+  t.querySelector("button").onclick = () => t.remove();
+  document.body.appendChild(t); pageConfetti(); setTimeout(() => t.remove(), 4500);
+}
+
+/* 月历假数据：2026 年 12 月，今天 19 号 */
+const TODAY = 19;
+const MONTH = {};
+const pattern = [620, 580, 480, 700, 0, 610, 555, 390, 640, 489, 590, 575, -120, 560, 640, 600, 580, 610];
+pattern.forEach((v, i) => { MONTH[i + 1] = v === 0 ? null : v; });
+function calendar(sel) {
+  const offset = (new Date(2026, 11, 1).getDay() + 6) % 7;
+  let ok = 0, logged = 0, total = 0, best = 0, run = 0;
+  for (let d = 1; d < TODAY; d++) {
+    const v = MONTH[d];
+    if (v != null) { logged++; total += v; if (v >= D) { ok++; run++; best = Math.max(best, run); } else run = 0; } else run = 0;
+  }
+  let cells = ["一", "二", "三", "四", "五", "六", "日"].map(w => `<div class="wd">${w}</div>`).join("");
+  cells += "<div></div>".repeat(offset);
+  for (let d = 1; d <= 31; d++) {
+    const v = MONTH[d];
+    let cls = "c", sub = "";
+    if (d > TODAY) cls += " future";
+    else if (d === TODAY) { cls += " today"; sub = "今天"; }
+    else if (v == null) { cls += " none"; sub = "没记全"; }
+    else if (v >= D) { cls += " ok"; sub = fmt(v); }
+    else if (v >= D * 0.7) { cls += " near"; sub = fmt(v); }
+    else { cls += " miss"; sub = fmt(v); }
+    if (d === sel) cls += " sel";
+    cells += `<button class="${cls}" data-d="${d}" ${d > TODAY ? "disabled" : ""}>${d}<small class="num">${sub}</small></button>`;
+  }
+  let detail = "点按某一天查看当天的缺口";
+  if (sel) {
+    const v = MONTH[sel];
+    if (sel === TODAY) detail = `12 月 ${sel} 日（今天）：还没结束，结果明天出来`;
+    else if (v == null) detail = `12 月 ${sel} 日：饮食没记全，不计入`;
+    else detail = `12 月 ${sel} 日：缺口 <b class="num">${fmt(v)}</b> / 目标 ${D} ${v >= D ? "✅ 达成" : `· 差 ${fmt(D - v)}`}`;
+  }
+  return `
+    <div class="cal-head"><button aria-label="上个月">‹</button><b>2026 年 12 月</b><button aria-label="下个月">›</button></div>
+    <div class="cal-sum">
+      <div><b class="num">${ok}<small style="font-size:13px"> / ${logged}</small></b>达标天数</div>
+      <div><b class="num">${best}</b>本月最长连续</div>
+      <div><b class="num">${(total / 7700).toFixed(1)}</b>累计缺口约 kg</div>
+    </div>
+    <div class="cal">${cells}</div>
+    <div class="legend"><span><i style="background:var(--good)"></i>达标</span><span><i style="background:var(--good-soft)"></i>接近（≥70%）</span><span><i style="background:var(--surface-2)"></i>未达标</span><span><i style="border:1.5px dashed var(--line)"></i>没记全</span></div>
+    <div class="detail">${detail}</div>
+    <div class="note">只统计饮食记全的日子。</div>`;
+}
+
+function render(animate) {
+  const s = STATES[state];
+  document.getElementById("rings").innerHTML = rings(s);
+  document.getElementById("deficit").innerHTML = deficitCard(s);
+  document.getElementById("streak").innerHTML = streakCard(s, animate);
+  document.getElementById("calendar").innerHTML = calendar(sel);
+}
+document.getElementById("seg").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  state = b.dataset.s; clicked = false;
+  document.querySelectorAll("#seg button").forEach(x => x.setAttribute("aria-pressed", x === b));
+  render(false);
+  if (STATES[state].late) setTimeout(() => lateCelebrate(STATES[state]), 300);
+});
+document.getElementById("deficit").addEventListener("click", e => {
+  if (e.target.id === "finish") {
+    clicked = true; render(true);
+    if (calc(STATES[state]).met) { confetti(); if (MILES.includes(STATES[state].streak + 1)) pageConfetti(); }
+  } else if (e.target.id === "undo" || e.target.id === "log") {
+    if (e.target.id === "log") { STATES[state].eaten += 150; } // 模拟又记了一条
+    clicked = false; render(false);
+  }
+});
+document.getElementById("calendar").addEventListener("click", e => {
+  const b = e.target.closest(".c"); if (!b || b.disabled) return;
+  sel = +b.dataset.d; document.getElementById("calendar").innerHTML = calendar(sel);
+});
+render(false);
+</script>
+</body>
+</html>
