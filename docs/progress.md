@@ -8,10 +8,9 @@
 ## 进行中
 | 功能 | 规格 | Issue / PR | 当前阶段 | 负责 |
 |---|---|---|---|---|
-| （无） | | | | |
+| 消耗口径修正、缺口卡片统一、连续达成、缺口月历、HRV 进度 | specs/deficit-streak.md | #41 | stage:tests | Tester（test-writer） |
 
 ## 待办（按优先级）
-- [ ] deficit-streak（已审核，待派发）：基础代谢改用公式、无数据日不算消耗、缺口卡片统一口径、连续达成与"今天吃完了"、缺口月历、HRV 基线进度——specs/deficit-streak.md，分 PR A（后端）/ B（界面）
 - [ ] ingest-refetch（已审核，待派发）：同步时重拉最近 14 天不完整的日子，范围拉取也从 14 天前开始——specs/ingest-refetch.md
 - [ ] #9 ingest：运动记录补存距离（distance_m）——补 parse、表结构迁移、测试，然后 rebuild；运动列表和详情页会用到
 - [ ] #4 保留范围型原始数据的历史版本——优先级低，只在"改日期后又删除"再 rebuild 时出现，属于已接受的已知限制
