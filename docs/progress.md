@@ -34,7 +34,7 @@
 - **GitHub Actions 因账单问题停止运行（2026-12-19 起）**：私有仓库的 CI 不启动，main 上不构建镜像，#44 #45 合并后还没部署到 NAS。修好账单后在 Actions 里重新运行 main 的最新一次 workflow，再按下面的方式更新 NAS
 - 冒烟方式：分支 `src` + `smoke_check.py` 打包，用户手动传到 NAS 的 `/share/Container/garmin-recovery/smoke*/`，在容器终端里用 PYTHONPATH 加载分支代码、GARMIN_DB_PATH 指向正式库的 sqlite 副本运行（开发机连不到 NAS 的 TCP 端口）
 - Garmin 每分钟心率只保留约 4–5 个月，同步不能中断这么久，否则历史数据无法补回
-- 家人账号 12-02 的 Garmin 体重 93.5 是误填：在 Garmin Connect 删除后，容器里运行 `garmin-recovery backfill u2 --days 20` 补拉（2026-12-19）
+- 家人账号 12-02 的一条 Garmin 体重是误填：在 Garmin Connect 删除后，容器里运行 `garmin-recovery backfill u2 --days 20` 补拉（2026-12-19）
 - 手动体重的修改/删除功能暂不做（2026-12-19 用户决定）
 - NAS 更新方式：拉镜像 → 删除 Docker 容器 → 用同一份 YAML 重建应用（Container Station 2.x，见 docs/deploy.md）
 
