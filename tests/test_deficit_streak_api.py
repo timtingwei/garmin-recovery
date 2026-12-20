@@ -1033,3 +1033,71 @@ def test_streak_best_365_day_boundary() -> None:
     （D−365、D−364）。"""
     s = energy(old_logs_world([367, 366, 365, 364]).alice())["streak"]
     assert s == {"current": 0, "yesterday_met": False, "best": 2}
+
+
+# ================================================================ 验收补充（/verify）
+
+
+@pytest.mark.parametrize(
+    ("intake", "flag", "expected"),
+    [
+        (1700.0, False, {"current": 1, "yesterday_met": True, "best": 1}),
+        (1900.0, False, {"current": 0, "yesterday_met": False, "best": 0}),  # near
+        (1000.0, True, {"current": 0, "yesterday_met": False, "best": 0}),  # 没记全
+    ],
+)
+def test_streak_first_log_is_yesterday(
+    w: StreakWorld, intake: float, flag: bool, expected: dict[str, Any]
+) -> None:
+    """边界：第一条饮食记录就在昨天（D−1，P = 2300）。"""
+    w.ns.set_goal(w.a, None, 0.5)
+    w.logs(w.a, {1: intake})
+    if flag:
+        w.flag(w.a, [1])
+    assert energy(w.alice())["streak"] == expected
+
+
+def test_garmin_mode_no_history_b_ref_is_own_value() -> None:
+    """规格 0.3 / 澄清 1：没有任何历史时 b_ref 用当天的 Garmin bmr（900）→ f = 1，
+    S' = 100 + 900 = 1000，bmr_kcal = round(b_ref) = 900，bmr_source = garmin。"""
+    w = StreakWorld(a_history=False)
+    e = energy(w.alice())
+    assert e["bmr_source"] == "garmin"
+    assert e["bmr_kcal"] == 900
+    assert e["burn_kcal"] == 1000
+    assert e["projected_burn"] == pytest.approx(1000)  # 没有 14 天数据：k × S + E（E = 0）
+
+
+def test_food_energy_has_same_streak_and_bmr(w: StreakWorld) -> None:
+    """规格 3.1：/api/food 的 energy 与 /api/today 同口径，包括 streak、bmr_kcal、bmr_source。"""
+    setup_streak_a(w)
+    c = w.alice()
+    for day in (None, ago(5)):
+        r = c.get("/api/food", params={"date": day.isoformat()} if day else {})
+        assert r.status_code == 200, r.text
+        fe, te = r.json()["energy"], energy(c, day)
+        for key in ("streak", "bmr_kcal", "bmr_source", "burn_kcal"):
+            assert fe[key] == te[key], (day, key)
+    assert energy(c, ago(5))["streak"] == {"current": 5, "yesterday_met": True, "best": 5}
+
+
+@pytest.mark.parametrize(("i", "expected"), [(30, 1), (31, 0), (1, 1)])
+def test_hrv_nights_window_exactly_30_days(w: StreakWorld, i: int, expected: int) -> None:
+    """hrv_nights 窗口 = 当天之前 30 天（D−30 计入，D−31 不计入）。"""
+    w.hrv(w.a, {i: 55.0})
+    assert hrv_nights_of(w.alice())[0] == expected
+
+
+def test_calendar_current_month_after_today_is_future(w: StreakWorld) -> None:
+    """当月今天之后的日子都是 future，三个数为 None，且不计入 summary（即使有饮食记录）。"""
+    setup_streak_a(w)
+    w.ns.add_log(w.a, D + timedelta(days=2), "lunch", "later", 100.0)
+    cal = calendar(w.alice(), "2026-11")
+    fut = [d for d in cal["days"] if d["day"] > D.isoformat()]
+    assert len(fut) == 10
+    assert all(
+        (d["status"], d["intake"], d["projected_burn"], d["deficit"])
+        == ("future", None, None, None)
+        for d in fut
+    )
+    assert cal["summary"]["met_days"] == 11

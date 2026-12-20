@@ -457,3 +457,18 @@ def test_bmr_docstring_cites_reference() -> None:
     assert "Mifflin" in doc
     assert "161" in doc
     assert "1200" in (inspect.getdoc(M().daily_budget) or "")
+
+
+def test_docstrings_contain_spec_formulas() -> None:
+    """规格 1.5 / AGENTS.md：docstring 写明公式（核对关键片段，不只是有 "="）。"""
+    m = M()
+    doc = {n: (inspect.getdoc(getattr(m, n)) or "").replace(" ", "")
+           for n in ("projected_burn", "adjusted_burn", "day_fraction", "daily_budget",
+                     "deficit_met", "streak", "best_streak")}  # fmt: skip
+    assert "max(B−Ē,S−E)" in doc["projected_burn"]
+    assert "Ē+r×(E−Ē)" in doc["projected_burn"]
+    assert "0.9" in doc["adjusted_burn"] and "×f" in doc["adjusted_burn"]
+    assert "min(1" in doc["day_fraction"]
+    assert "round(P−D)" in doc["daily_budget"]
+    assert "7700" in doc["deficit_met"]
+    assert "None" in doc["streak"] and "None" in doc["best_streak"]
