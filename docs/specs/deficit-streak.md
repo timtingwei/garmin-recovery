@@ -233,7 +233,7 @@ def best_streak(met: Sequence[bool | None]) -> int
 4. Ē 为 None 时 `extra_exercise_kcal`、`eat_back_kcal` 为 None；P 为 None 时 `steps_equiv`、`walk_minutes` 为 0
 5. steps = 0 不算"步数为空"；`deficit_met` 的 intake 为 None 时返回 False
 6. 月历：`summary.best_streak` 用 `best_streak()` 同样的规则（no_data 跳过，incomplete / missed / near 中断）；`incomplete`、`no_data` 日子的 `intake` 为当天已记的总量（没有记录为 None），`projected_burn` 为 P（可为 None），`no_data` 的 `deficit` 为 None
-7. 校准系数 k：S' 为 None 的日子不进入校准（与原来"没有消耗数据的日子"同样处理）
+7. 校准系数 k：S' 为 None 的日子整天不进入校准——在校准里视同"记录不完整"，会断开连续区间（摄入、天数、体重变化都不计入，不只是去掉消耗值）
 8. 后端始终返回 `streak`；"未设目标不显示"由前端根据目标状态决定
 
 ## 验收标准
