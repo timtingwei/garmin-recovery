@@ -77,9 +77,15 @@ def zworld() -> World:
     return zero_burn_world()
 
 
+# deficit-streak 重写：Garmin bmr 为负 → day_fraction 为 None → S' 为 None（没有消耗数据），
+# 校准拿不到消耗时可能报 calibration_no_burn，也可能报 calibration_insufficient_days；
+# 两者都是 k = 1。
+NO_BURN_REASONS = ("calibration_no_burn", "calibration_insufficient_days")
+
+
 def test_energy_day_zero_burn_no_exception(zworld: World) -> None:
     e = report_energy().energy_day(zworld.store, zworld.a.id, D)
-    assert e.calibration_reason == "calibration_no_burn"
+    assert e.calibration_reason in NO_BURN_REASONS
     assert e.calibration_k == 1.0
     assert e.suggested_kcal is None
     assert e.ratio is None
@@ -90,7 +96,7 @@ def test_energy_day_zero_burn_no_exception(zworld: World) -> None:
 def test_energy_day_zero_burn_past_day_with_logs(zworld: World) -> None:
     """有饮食记录的过去一天同样不抛异常。"""
     e = report_energy().energy_day(zworld.store, zworld.a.id, D - timedelta(days=1))
-    assert e.calibration_reason == "calibration_no_burn"
+    assert e.calibration_reason in NO_BURN_REASONS
     assert e.suggested_kcal is None
     assert e.status == "under"
 

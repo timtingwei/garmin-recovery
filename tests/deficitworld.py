@@ -10,19 +10,22 @@
 数据集（全部虚构，D = 2026-11-20，时钟 = 上海 12:00 / 伦敦 04:00）：
 
 账号 A "me"（上海，MALE，网页用户 alice）
-- daily_stats：D−130 … D−1 全天消耗 2500（D−10 没有数据），步数 8000、活动消耗 600；
-  D−3 步数为空（每步消耗跳过这天，活动消耗写成 9999 以便发现没跳过）；
-  D−15 步数 1、活动消耗 1000（超出 14 天窗口）；今天截至目前消耗 1200、步数 2000、活动 100
+- daily_stats：D−130 … D−1 全天消耗 2500，步数 8000、活动消耗 600（Garmin bmr 1900）；
+  D−10 步数为空（deficit-streak 0.3：没有消耗数据；每步消耗也跳过这天，活动消耗写成 9999
+  以便发现没跳过）；D−15 步数 1（超出 14 天窗口）；今天截至目前消耗 1200、步数 2000、活动 100
+- 资料没有身高（deficit-streak 0.2：退回用 Garmin 基础代谢，S' = 活动 + Garmin bmr = 全天消耗，
+  这样本文件的减重进度 / 吃回用例不受公式基础代谢影响；公式基础代谢见 tests/streakworld.py）
 - 运动：D−1 两条（400 + 200）、D−5 一条 700、D−10 一条 300（这天没有消耗数据，不计入 Ē）、
   D−15 一条 5000（超出窗口）；今天三条：本地 07:00（UTC 前一天 23:00）300、18:00 200、
   一条 kcal 为空
-  → B = 2500，Ē = 1300 ÷ 13 = 100，E = 500，X = 400，每步消耗 = 7200 ÷ 96000 = 0.075
+  → B = 2500，Ē = 1300 ÷ 13 = 100，E = 500，E − Ē = 400，每步消耗 = 7800 ÷ 104000 = 0.075
+  → deficit-streak 1.2：今天 P = max(2400, S − 500) + 100 + 0.5 × 400 = 2700，额度 2150
 - 没有饮食记录时校准系数 k = 1
 
 账号 B "family"（伦敦，FEMALE，网页用户 bob）
-- daily_stats：D−130 … D−1 消耗 2000、步数 5000、活动 450；今天 500
+- daily_stats：D−130 … D−1 消耗 2000、步数 5000、活动 450；今天 500；资料没有身高
 - 运动：今天一条和 A 同 ID 的 "x-today-1"（900 kcal）；过去没有运动
-  → B = 2000，Ē = 0，E = 900，X = 900，每步消耗 0.09
+  → B = 2000，Ē = 0，E = 900，每步消耗 0.09；今天 P = 2000 + 0.5 × 900 = 2450
 """
 
 from __future__ import annotations
@@ -86,8 +89,8 @@ def ago(i: int) -> date:
 
 def build_energy_a(store: Store, a: int) -> None:
     rows: list[Any] = [stats(ago(i), 2500) for i in range(1, 131) if i != 10]
-    rows.append(stats(ago(3), 2500, steps=None, active=9999))
-    rows.append(stats(ago(15), 2500, steps=1, active=1000))
+    rows.append(stats(ago(10), 2500, steps=None, active=9999))
+    rows.append(stats(ago(15), 2500, steps=1, active=600))
     rows.append(stats(D, A_BURN_TODAY, steps=2000, active=100))
     rows += [
         act("a-d1-am", ago(1), TZ_A, 7, 400),
@@ -98,7 +101,7 @@ def build_energy_a(store: Store, a: int) -> None:
         act("x-today-1", D, TZ_A, 7, 300),  # 上海 07:00 = UTC 前一天 23:00
         act("a-today-2", D, TZ_A, 18, 200),
         act("a-today-3", D, TZ_A, 11, None),
-        ProfileRow("MALE", 1990, 175.0, 190, "2026-11-01T00:00:00Z"),
+        ProfileRow("MALE", 1990, None, 190, "2026-11-01T00:00:00Z"),
     ]
     store.upsert(a, rows)
 
@@ -107,7 +110,7 @@ def build_energy_b(store: Store, b: int) -> None:
     rows: list[Any] = [stats(ago(i), 2000, steps=5000, active=450) for i in range(1, 131)]
     rows.append(stats(D, B_BURN_TODAY, steps=1000, active=50))
     rows.append(act("x-today-1", D, TZ_B, 3, 900))
-    rows.append(ProfileRow("FEMALE", 1980, 165.0, 185, "2026-11-01T00:00:00Z"))
+    rows.append(ProfileRow("FEMALE", 1980, None, 185, "2026-11-01T00:00:00Z"))
     store.upsert(b, rows)
 
 
@@ -213,11 +216,12 @@ def ref_days(
 
 def linear_burn_world() -> DeficitWorld:
     """校准系数 k ≠ 1 的数据集（只有 A）：Garmin 消耗每天 2400，D−80 … D−1 每天摄入 2000，
-    体重每天下降 500 ÷ 7700 kg → 实际消耗 2500，k ≈ 2500 ÷ 2400 ≈ 1.042。今天截至目前 1000。"""
+    体重每天下降 500 ÷ 7700 kg → 实际消耗 2500，k ≈ 2500 ÷ 2400 ≈ 1.042。今天截至目前 1000。
+    资料没有身高：S' = Garmin 全天消耗 2400（见 deficit-streak 0.2）。"""
     w = DeficitWorld(energy=False)
     rows: list[Any] = [stats(ago(i), 2400) for i in range(1, 101)]
     rows.append(stats(D, 1000))
-    rows.append(ProfileRow("MALE", 1990, 175.0, 190, "2026-11-01T00:00:00Z"))
+    rows.append(ProfileRow("MALE", 1990, None, 190, "2026-11-01T00:00:00Z"))
     w.store.upsert(w.a, rows)
     ns = w.ns
     linear_weights(ns, w.a, ago(80), D, 90.0, -500 / KCAL_PER_KG)
