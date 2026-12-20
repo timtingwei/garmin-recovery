@@ -253,3 +253,78 @@ button.link { border: 0; background: none; padding: 0; font: inherit; color: inh
 .photo-item .row.opt .k { width: 3.5em; color: var(--muted); font-size: 13px }
 .seg.mini button { padding: 4px 10px; font-size: 13px }
 .total-row { margin: 12px 0 }
+
+/* 今日缺口卡片（deficit-streak 3.1） */
+.dc h2 { display: flex; justify-content: space-between; align-items: baseline }
+.dc-big { display: flex; align-items: baseline; gap: 8px }
+.dc-big .num { font-size: 34px; font-weight: 700; line-height: 1.1 }
+.dc-big.over .num { color: var(--bad) }
+.dc-meter { margin: 12px 0 4px; height: 10px }
+.dc-meter-lab { font-size: 12px; color: var(--muted) }
+.dc-rows { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin: 12px 0 0; font-size: 14px }
+.dc-rows dt { color: var(--muted) }
+.dc-rows dd { margin: 0; text-align: right }
+.dc-tip { margin-top: 12px; padding: 10px 12px; border-radius: 10px; font-size: 14px }
+.dc-tip.good { background: color-mix(in srgb, var(--good) 15%, transparent) }
+.dc-tip.warn { background: color-mix(in srgb, var(--warn) 18%, transparent) }
+.dc-btns { display: flex; gap: 8px; margin-top: 12px }
+.dc-btns .more { margin: 0; flex: 1 }
+.dc-done { flex: 1; border: 0; border-radius: 10px; padding: 10px; background: var(--good); color: #fff; font-weight: 600; cursor: pointer }
+.dc-done.on { background: color-mix(in srgb, var(--good) 18%, var(--surface)); color: var(--good); font-weight: 500; font-size: 13px }
+
+/* 连续达成卡片（3.2） */
+.sk h2 { display: flex; justify-content: space-between; align-items: baseline }
+.sk-top { display: flex; align-items: center; gap: 14px }
+.sk-flame { width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; flex: none; font-size: 28px; background: color-mix(in srgb, #e8772e 18%, var(--surface)) }
+.sk-flame.cold { background: var(--surface-2); filter: grayscale(1); opacity: .7 }
+.sk-num { font-size: 32px; font-weight: 700; line-height: 1 }
+.sk-num span { font-size: 15px; font-weight: 500; margin-left: 2px }
+.sk-msg { font-size: 14px; margin-top: 4px }
+.sk-week { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin-top: 14px; text-align: center; font-size: 11px; color: var(--muted) }
+.sk-dot { width: 26px; height: 26px; margin: 4px auto 0; border-radius: 50%; display: grid; place-items: center; font-size: 13px; border: 2px solid transparent }
+.sk-dot.ok { background: var(--good); color: #fff }
+.sk-dot.miss { background: var(--surface-2) }
+.sk-dot.none { border: 2px dashed var(--line) }
+.sk-dot.future { opacity: .35; border: 2px solid var(--surface-2) }
+.sk-dot.today { border-color: var(--accent); color: var(--accent); font-weight: 700 }
+.sk-dot.today.ok { border-color: var(--good); color: #fff }
+.sk-mile { margin-top: 14px }
+.sk-bar { height: 8px; margin-top: 6px }
+.sk-bar > i { background: linear-gradient(90deg, #e8772e, #f2b33d) }
+.sk-badges { display: flex; gap: 8px; margin-top: 12px }
+.sk-badge { flex: 1; text-align: center; font-size: 11px; color: var(--muted); padding: 6px 0; border-radius: 10px; background: var(--surface-2) }
+.sk-badge b { display: block; font-size: 18px; filter: grayscale(1); opacity: .45 }
+.sk-badge.got { background: color-mix(in srgb, #e8772e 18%, var(--surface)); color: var(--fg) }
+.sk-badge.got b { filter: none; opacity: 1 }
+.toast { position: fixed; left: 50%; top: 18px; transform: translateX(-50%); background: var(--surface); color: var(--fg); box-shadow: 0 6px 24px rgba(0,0,0,.18); border-radius: 14px; padding: 12px 16px; font-weight: 600; z-index: 30; display: flex; gap: 10px; align-items: center; white-space: nowrap }
+.toast button { border: 0; background: none; color: var(--muted); font-size: 18px; cursor: pointer }
+.page-confetti { position: fixed; inset: 0; pointer-events: none; z-index: 29; overflow: hidden }
+.page-confetti i { position: absolute; top: -12px; width: 8px; height: 12px; border-radius: 2px; opacity: 0; animation: gr-fall 2s ease-in forwards }
+@keyframes gr-fall { 0% { opacity: 1; transform: translateY(0) rotate(0) } 100% { opacity: 0; transform: translateY(80vh) rotate(720deg) } }
+@media (prefers-reduced-motion: no-preference) {
+  .sk-flame.pop { animation: gr-pop .7s ease-out }
+  .toast { animation: gr-drop .5s ease-out }
+}
+@keyframes gr-pop { 0% { transform: scale(.6) } 60% { transform: scale(1.18) } 100% { transform: scale(1) } }
+@keyframes gr-drop { from { transform: translate(-50%, -30px); opacity: 0 } }
+
+/* 缺口月历（3.3） */
+.dc-cal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px }
+.dc-cal-head button { border: 0; background: var(--surface-2); width: 32px; height: 32px; border-radius: 50%; font-size: 16px; cursor: pointer }
+.dc-cal-head button:disabled { opacity: .35; cursor: default }
+.dc-cal-sum { display: flex; gap: 10px; margin-bottom: 12px }
+.dc-cal-sum div { flex: 1; background: var(--surface-2); border-radius: 10px; padding: 8px; text-align: center; font-size: 12px; color: var(--muted) }
+.dc-cal-sum b { display: block; font-size: 20px; color: var(--fg) }
+.dc-cal-sum small { font-size: 13px }
+.dc-cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; text-align: center; max-width: 520px }
+.dc-cal .wd { font-size: 11px; color: var(--muted) }
+.dc-cal .c { aspect-ratio: 1; border-radius: 9px; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 13px; cursor: pointer; border: 0; background: transparent; padding: 0 }
+.dc-cal .c small { font-size: 9px; line-height: 1; margin-top: 2px; opacity: .85 }
+.dc-cal .ok { background: var(--good); color: #fff }
+.dc-cal .near { background: color-mix(in srgb, var(--good) 25%, var(--surface)) }
+.dc-cal .miss { background: var(--surface-2); color: var(--muted) }
+.dc-cal .none { border: 1.5px dashed var(--line); color: var(--muted) }
+.dc-cal .future { color: var(--line); cursor: default }
+.dc-cal .today { outline: 2px solid var(--accent); outline-offset: 1px }
+.dc-cal .sel { box-shadow: 0 0 0 2px var(--fg) inset }
+.dc-detail { margin-top: 12px; font-size: 14px; background: var(--surface-2); border-radius: 10px; padding: 10px 12px; min-height: 44px }

@@ -6,6 +6,7 @@ import * as photo from "./pages/photo.js";
 import * as sport from "./pages/sport.js";
 import * as today from "./pages/today.js";
 import * as trend from "./pages/trend.js";
+import { clearDone, confetti, lateCelebration, markCelebrated, markDone, needLateCelebration, todayMet } from "./streak.js";
 
 const $ = (s) => document.querySelector(s);
 const ICONS = {
@@ -18,7 +19,8 @@ const ICONS = {
 const PAGES = [["today", "今日"], ["trend", "趋势"], ["food", "饮食"], ["sport", "运动"], ["me", "我的"]];
 const freshData = () => ({
   todayCache: {}, todayDay: null, baseDay: null,
-  trend: { chart: "recovery", range: 30, data: {} },
+  calCache: {}, streakPop: false,  // 缺口月历按月缓存（今日页本周达成点、趋势页月历共用）
+  trend: { chart: "recovery", range: 30, data: {}, month: null, nowMonth: null, calSel: null },
   sport: { items: [], more: false, selected: null, loaded: false },
   family: null,
   food: { day: null, cache: {}, meal: food.defaultMeal(), weightInfo: "", editing: null, editMeal: null, editDraft: null, manual: false, photo: null },
@@ -101,8 +103,17 @@ async function load() {
       if (!state.todayDay) state.todayDay = t.day;
     }
     if (!state.todayCache[state.todayDay]) state.todayCache[state.todayDay] = await fresh(gen, api.today(state.todayDay));
+    await loadWeek(gen, state.todayCache[state.todayDay]);
   }
-  if (p === "trend") {
+  if (p === "trend" && state.trend.chart === "deficit") {
+    const tr = state.trend;
+    if (!tr.nowMonth) {  // 第一次打开：不带 month，由服务器按账号时区给出本月
+      const cal = await fresh(gen, api.deficitCalendar());
+      state.calCache[cal.month] = cal; tr.nowMonth = cal.month;
+      if (!tr.month) tr.month = cal.month;
+    }
+    if (!state.calCache[tr.month]) state.calCache[tr.month] = await fresh(gen, api.deficitCalendar(tr.month));
+  } else if (p === "trend") {
     const { chart, range, data } = state.trend, key = `${chart}:${range}`;
     if (!data[key]) data[key] = await fresh(gen, api.trends(chart, range));
   }
@@ -127,6 +138,25 @@ async function load() {
     if (!state.food.cache[d]) state.food.cache[d] = await fresh(gen, api.food(d));
   }
 }
+// 连续达成卡片的"本周一到周日"：加载这一周涉及的月份（最多两个月）。失败不影响页面，只是不显示这一行
+async function loadWeek(gen, t) {
+  if (!t?.energy?.streak || !state.me.settings.show_food) return;
+  const d0 = new Date(t.day + "T00:00:00Z");
+  d0.setUTCDate(d0.getUTCDate() - ((d0.getUTCDay() + 6) % 7));
+  const months = new Set([d0.toISOString().slice(0, 7), t.day.slice(0, 7)]);
+  try {
+    for (const m of months) if (!state.calCache[m]) state.calCache[m] = await fresh(gen, api.deficitCalendar(m));
+  } catch (e) { if (e instanceof Stale || e instanceof AuthError) throw e; }
+}
+// 迟到的庆祝（规格 3.2）：今天第一次打开今日页、昨天达成、本设备还没为昨天庆祝过
+function maybeLateCelebration() {
+  const t = state.todayCache[state.todayDay];
+  if (state.page !== "today" || !t || t.day !== state.baseDay || !state.me.settings.show_food) return;
+  const yesterday = shiftDay(t.day, 1), user = state.me.username;
+  if (!needLateCelebration(user, yesterday, t.energy?.streak)) return;
+  markCelebrated(user, yesterday);
+  lateCelebration(t.energy.streak.current);
+}
 async function loadActivities(reset) {
   const gen = state.gen, s = state.sport, before = reset ? null : s.items.at(-1)?.start_utc;
   const { items } = await fresh(gen, api.activities(before, 30));
@@ -150,11 +180,12 @@ function render() {
     : NEEDS_GARMIN.includes(p) && !state.garmin ? loading
     : p === "today" ? (t ? today.render(state, t) : loading)
     : p === "sport" && !state.sport.loaded ? loading
-    : p === "trend" ? trend.render(state, state.trend.data[`${state.trend.chart}:${state.trend.range}`])
+    : p === "trend" ? trend.render(state, state.trend.chart === "deficit" ? state.calCache[state.trend.month] : state.trend.data[`${state.trend.chart}:${state.trend.range}`])
     : p === "food" ? (state.food.cache[state.food.day] ? food.render(state, state.food.cache[state.food.day]) : loading)
     : p === "sport" ? sport.render(state)
     : me.render(state);
   $("#main").innerHTML = html;
+  state.streakPop = false;
 }
 
 async function go(page) {
@@ -165,7 +196,7 @@ async function go(page) {
   try { history.replaceState(null, "", "#" + page); } catch (_) {}
   render();
   // 加载期间用户已切到别的页面：不重绘（那一页由它自己的 go 负责）
-  try { await load(); if (state.page === page) render(); } catch (e) { handle(e); }
+  try { await load(); if (state.page === page) { render(); maybeLateCelebration(); } } catch (e) { handle(e); }
 }
 function handle(e) {
   if (e instanceof Stale) return;  // 换了用户，丢弃旧请求的结果
@@ -231,7 +262,9 @@ async function syncNow() {
 // 数据有变化（同步、补拉、绑定）：清空健康数据缓存，下次打开页面时重新加载
 // 当前停在健康数据页面时立即重新加载它（不管是哪条异步路径清空的缓存，都不会停在"加载中"）（Codex PR 26）
 function clearDataCaches() {
-  Object.assign(state, { todayCache: {}, baseDay: null, todayDay: null }); state.trend.data = {};
+  Object.assign(state, { todayCache: {}, baseDay: null, todayDay: null, calCache: {} }); state.trend.data = {};
+  // 月历的"本月"也随日期基准失效（页面跨月开着，同步后要能切到新的本月，Codex PR 47）
+  Object.assign(state.trend, { month: null, nowMonth: null, calSel: null });
   state.sport = { items: [], more: false, selected: null, loaded: false };
   state.food.cache = {};
   if (state.me && state.page !== "me") { const gen = state.gen; setTimeout(() => { if (gen === state.gen && state.page !== "me") go(state.page); }); }
@@ -418,21 +451,32 @@ async function savePhotoItems() {
     flow.saving = false;
     if (e instanceof Stale) return;
     if (e instanceof AuthError) return alive() ? handle(e) : undefined;
-    foodChanged();  // 前面几样可能已经记上了
+    foodChanged(day);  // 前面几样可能已经记上了
     if (!alive()) return;
     const n = flow.items.filter((it) => it.saved).length;
     flow.err = (n ? `已记录 ${n} 样，` : "") + (FOOD_ERR[e.message] || "保存失败：" + e.message) + (n ? "，再点一次只保存剩下的" : "");
     return render();
   }
   flow.saving = false;
-  foodChanged();
+  foodChanged(day);
   if (!alive()) return;  // 保存期间已离开或重新开始拍照：不打断当前页面
   state.food.photo = null; await go("food");
 }
 
-// 饮食数据变化后：清掉受影响的缓存（饮食、今日热量环、热量和体重趋势）
-function foodChanged() {
-  state.food.cache = {}; state.todayCache = {};
+// "今天吃完了"（规格 3.2）：记下点击时的已吃合计；缺口够就算今天达成，天数 +1 并撒花
+function finishToday() {
+  const t = state.todayCache[state.todayDay];
+  if (!t || t.day !== state.baseDay) return;
+  const en = t.energy, user = state.me.username;
+  markDone(user, t.day, en.intake_kcal);
+  if (todayMet(en, true)) { markCelebrated(user, t.day); state.streakPop = true; render(); confetti(); }
+  else render();
+}
+// 饮食数据变化后：清掉受影响的缓存（饮食、今日热量环、热量和体重趋势）。
+// intakeDay = 改了哪天的饮食记录；改的是今天时取消"今天吃完了"，需要重新确认（规格 3.2，Codex PR 47）
+function foodChanged(intakeDay = null) {
+  if (intakeDay && intakeDay === state.baseDay) clearDone();
+  state.food.cache = {}; state.todayCache = {}; state.calCache = {};
   for (const k of Object.keys(state.trend.data)) if (/^(kcal|weight|eta):/.test(k)) delete state.trend.data[k];
 }
 // 饮食页的错误提示：优先显示在正在编辑的条目里，其次手动表单，都没有时弹窗（Codex PR 34）
@@ -441,8 +485,9 @@ function foodErr(msg) {
   if (el) el.textContent = msg; else alert(msg);
 }
 const FOOD_ERR = { too_many_combos: "常用组合最多 30 个，请先删除一些", day_out_of_range: "只能记录最近 7 天的饮食" };
-async function foodAction(fn) {
-  try { await fn(); foodChanged(); await go("food"); }
+async function foodAction(fn, intake = true) {
+  const day = state.food.day;
+  try { await fn(); foodChanged(intake ? day : null); await go("food"); }
   catch (e) {
     if (e instanceof AuthError || e instanceof Stale) return handle(e);
     foodErr(FOOD_ERR[e.message] || e.message);  // 出错时保留页面，不整页显示"加载失败"
@@ -459,7 +504,7 @@ async function saveSetting(changes) {
 }
 
 document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-page],[data-range],[data-chart],[data-act],[data-back],[data-jump],[data-goto-act],[data-more],[data-toggle],[data-logout],[data-retry],[data-day-back],[data-meal],[data-add-item],[data-del-log],[data-incomplete],[data-goto-food],[data-edit-log],[data-edit-meal],[data-cancel-edit],[data-save-log],[data-sync-now],[data-garmin-form],[data-garmin-cancel],[data-garmin-test],[data-backfill],[data-member-form],[data-member-cancel],[data-pw-form],[data-pw-cancel],[data-log-combo],[data-del-combo],[data-save-combo],[data-manual],[data-photo-start],[data-photo-close],[data-photo-del],[data-photo-go],[data-photo-back],[data-photo-size],[data-photo-share],[data-photo-remove],[data-photo-add],[data-photo-save]");
+  const t = e.target.closest("[data-page],[data-range],[data-chart],[data-act],[data-back],[data-jump],[data-goto-act],[data-more],[data-toggle],[data-logout],[data-retry],[data-day-back],[data-meal],[data-add-item],[data-del-log],[data-incomplete],[data-goto-food],[data-edit-log],[data-edit-meal],[data-cancel-edit],[data-save-log],[data-sync-now],[data-garmin-form],[data-garmin-cancel],[data-garmin-test],[data-backfill],[data-member-form],[data-member-cancel],[data-pw-form],[data-pw-cancel],[data-log-combo],[data-del-combo],[data-save-combo],[data-manual],[data-photo-start],[data-photo-close],[data-photo-del],[data-photo-go],[data-photo-back],[data-photo-size],[data-photo-share],[data-photo-remove],[data-photo-add],[data-photo-save],[data-finish-today],[data-undo-finish],[data-cal-month],[data-cal-day]");
   if (!t || !state.me) return;
   try {
     if (t.dataset.page) { window.scrollTo(0, 0); return go(t.dataset.page); }
@@ -516,6 +561,10 @@ document.addEventListener("click", async (e) => {
       return foodAction(() => api.setIncomplete(state.food.day, !cur.incomplete));
     }
     if (t.hasAttribute("data-goto-food")) return go("food");
+    if (t.hasAttribute("data-finish-today")) return finishToday();
+    if (t.hasAttribute("data-undo-finish")) { clearDone(); return render(); }
+    if (t.dataset.calMonth) { Object.assign(state.trend, { month: t.dataset.calMonth, calSel: null }); return go("trend"); }
+    if (t.dataset.calDay) { state.trend.calSel = t.dataset.calDay; return render(); }
     if (t.hasAttribute("data-sync-now")) return syncNow();
     if (t.hasAttribute("data-garmin-form")) { Object.assign(ui(), { garminForm: true, garminErr: "", mfaId: null }); return render(); }
     if (t.hasAttribute("data-garmin-cancel")) { Object.assign(ui(), { garminForm: false, garminErr: "", mfaId: null }); return render(); }
@@ -543,7 +592,7 @@ document.addEventListener("submit", (e) => {
     e.preventDefault();
     const kg = parseFloat($("#weightKg").value);
     if (!(kg >= 20 && kg <= 300)) { state.food.weightInfo = "请输入 20–300 之间的体重"; return render(); }
-    foodAction(async () => { await api.addWeight(kg); state.food.weightInfo = `已记录 ${kg} kg`; });
+    foodAction(async () => { await api.addWeight(kg); state.food.weightInfo = `已记录 ${kg} kg`; }, false);
   }
 });
 document.addEventListener("input", (e) => {

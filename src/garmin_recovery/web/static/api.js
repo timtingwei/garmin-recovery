@@ -26,6 +26,7 @@ export const api = {
   me: () => req("GET", "/api/me"),
   settings: (changes) => req("PATCH", "/api/me/settings", changes),
   today: (date) => req("GET", "/api/today" + (date ? `?date=${date}` : "")),
+  deficitCalendar: (month) => req("GET", "/api/deficit/calendar" + (month ? `?month=${month}` : "")),
   trends: (metric, days) => req("GET", `/api/trends?metric=${metric}&days=${days}`),
   activities: (before, limit = 30) =>
     req("GET", `/api/activities?limit=${limit}` + (before ? `&before=${encodeURIComponent(before)}` : "")),

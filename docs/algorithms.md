@@ -11,4 +11,5 @@
 各指标的规格：
 - 恢复、负荷、睡眠需求：docs/specs/metrics.md
 - 建议摄入、校准系数 k：docs/specs/nutrition-weight.md
-- 今日缺口、吃回比例、预计达成天数：docs/specs/deficit-health.md
+- 预计达成天数：docs/specs/deficit-health.md
+- 基础代谢（公式估算）、当天完整度、今日可吃额度、今日缺口、吃回比例、连续达成与缺口月历：docs/specs/deficit-streak.md（取代 deficit-health.md 中对应的公式）

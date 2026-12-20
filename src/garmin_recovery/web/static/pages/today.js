@@ -1,7 +1,8 @@
 import { css } from "../charts.js";
+import { deficitCard } from "../deficit.js";
+import { isDone, streakCard, todayMet } from "../streak.js";
 import { REASON, ZONE_CLASS, ZONE_TEXT, esc, hm, localTime, ring, typeName } from "../util.js";
 
-const n0 = (v) => (v == null ? "—" : Math.round(v).toLocaleString());
 const md = (iso) => `${+iso.slice(5, 7)}月${+iso.slice(8, 10)}日`;
 
 // 30 天"预计达成天数"迷你折线（没有值的天断开）
@@ -28,22 +29,36 @@ function progressCard(wp) {
   return `<section class="card" id="d-progress"><h2>减重进度</h2><p>${head}</p>${body}${spark(wp.history)}</section>`;
 }
 
-function deficitCard(en, isToday) {
-  const est = isToday ? "预计消耗" : "消耗";
-  const left = en.remaining_deficit;
-  const room = en.remaining_kcal;
-  const how = left == null ? "" : left <= 0 ? (isToday && room > 0 ? `<p class="advice">已达标，还可以再吃 ${n0(room)} kcal</p>` : '<p class="advice">今日缺口目标已完成</p>')
-    : `<p class="sub">还差 <b>${n0(left)}</b>：少吃 ${n0(left)} kcal，或多走约 ${n0(en.steps_equiv)} 步（${en.walk_minutes} 分钟）</p>`;
-  const eatBack = en.eat_back_kcal > 0 ? `<p class="sub">今天运动多消耗 ${n0(en.extra_exercise_kcal)} → 可多吃 ${n0(en.eat_back_kcal)}</p>` : "";
-  return `<section class="card" id="d-deficit"><h2>今日缺口</h2>
-    <div><span class="big">${n0(en.deficit_today)}</span> <span class="sub">/ 目标 ${n0(en.target_deficit)} kcal</span></div>
-    <div class="metrics">
-      <div class="metric"><span class="k">已吃</span><span class="v">${n0(en.intake_kcal)} <small>kcal</small></span><span class="act-meta">建议 ${n0(en.suggested_kcal)}</span></div>
-      <div class="metric"><span class="k">${est}</span><span class="v">${n0(en.projected_burn)} <small>kcal</small></span>${isToday ? '<span class="act-meta">估算</span>' : ""}</div>
-    </div>
-    ${how}${eatBack}
-    ${en.floor_applied ? '<p class="reason">目标减重速度过快，已按安全下限给出建议</p>' : ""}
-    <button class="more" data-goto-food>记录饮食</button></section>`;
+// 本周一到周日的状态（月历接口，按月缓存在 state.calCache）；还没加载完时返回 null
+export function weekOf(day, baseDay, calCache) {
+  const d0 = new Date(day + "T00:00:00Z");
+  d0.setUTCDate(d0.getUTCDate() - ((d0.getUTCDay() + 6) % 7));
+  const out = [];
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(d0); d.setUTCDate(d0.getUTCDate() + i);
+    const iso = d.toISOString().slice(0, 10);
+    if (iso > day || iso > baseDay) { out.push({ day: iso, status: iso === day ? "today" : "future" }); continue; }
+    if (iso === day) { out.push({ day: iso, status: "today" }); continue; }
+    const cal = calCache[iso.slice(0, 7)];
+    if (!cal) return null;
+    out.push({ day: iso, status: cal.days.find((x) => x.day === iso)?.status || "incomplete" });
+  }
+  return out;
+}
+
+// 今日缺口 + 连续达成两张卡片（规格 3.1、3.2）
+function energyCards(state, t) {
+  const en = t.energy, isToday = t.day === state.baseDay, user = state.me.username;
+  const canFinish = isToday && en.complete;  // 今天有饮食记录且没标"没记全"
+  const done = canFinish && isDone(user, t.day, en.intake_kcal);
+  const finish = !canFinish ? ""
+    : done ? '<button class="dc-done on" data-undo-finish>✓ 已点"今天吃完了"（再记吃的会自动取消）</button>'
+    : '<button class="dc-done" data-finish-today>今天吃完了</button>';
+  const buttons = `<div class="dc-btns"><button class="more" data-goto-food>记录饮食</button>${finish}</div>`;
+  const met = todayMet(en, done);
+  const gap = done && !met && en.deficit_today != null ? en.target_deficit - en.deficit_today : null;
+  const streak = en.streak ? streakCard(en.streak, { isToday, met, gap, week: weekOf(t.day, state.baseDay, state.calCache), pop: state.streakPop }) : "";
+  return deficitCard(en, { isToday, done, buttons, id: "d-deficit" }) + streak;
 }
 
 export function render(state, t) {
@@ -74,7 +89,9 @@ export function render(state, t) {
   const rhrPill = t.resting_hr == null || rlo == null ? ""
     : t.resting_hr > rhi ? `<span class="pill warn">比平时高 ${Math.round(t.resting_hr - (rlo + rhi) / 2)}</span>`
     : `<span class="pill good">正常</span>`;
-  const advice = rec.score == null ? `<p class="reason">${REASON[rec.reason] || "暂无数据"}</p>`
+  const advice = rec.score == null && rec.reason === "baseline_building"
+    ? `<p class="reason">个人基线建立中：已有 ${rec.hrv_nights ?? 0} / 14 晚 HRV。睡觉时戴着手表，满 14 晚后显示恢复分</p>`
+    : rec.score == null ? `<p class="reason">${REASON[rec.reason] || "暂无数据"}</p>`
     : `<p class="advice">${z === "green" ? "状态不错，可以安排较高强度的训练。" : z === "yellow" ? "状态一般，适合正常强度的训练。" : "身体还在恢复，今天以休息或轻松活动为主。"}</p>`;
 
   const target = t.strain_target;
@@ -127,6 +144,6 @@ export function render(state, t) {
       <p class="sub">今晚建议睡 <b>${hm(t.sleep_need_hours)}</b></p>
     </section>
     ${showFood && wp && wp.reason !== "no_goal" ? progressCard(wp) : ""}
-    ${showFood && en ? deficitCard(en, t.day === state.baseDay) : ""}
+    ${showFood && en ? energyCards(state, t) : ""}
   </div>`;
 }

@@ -8,7 +8,7 @@ export const ZONE_CLASS = { green: "good", yellow: "warn", red: "bad" };
 export const ZONE_TEXT = { green: "恢复良好", yellow: "一般", red: "需要休息" };
 export const REASON = {
   no_hrv: "昨晚没有 HRV 数据（没戴表睡觉或还没同步）",
-  baseline_building: "个人基线建立中，需要至少 14 天的 HRV 数据",
+  baseline_building: "个人基线建立中：满 14 晚 HRV 后显示恢复分",
   no_hr_samples: "今天还没有心率数据",
   no_resting_hr: "缺少静息心率数据",
   no_max_hr: "缺少最大心率（可以在 Garmin 里设置）",
