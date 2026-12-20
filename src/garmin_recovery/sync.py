@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import json
 import logging
+import statistics
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -28,6 +29,8 @@ BACKOFF_S = (60, 120, 240)
 CHUNK_DAYS = 28
 RECENT_DAYS = 3  # today、today-1、today-2 总是重拉（Garmin 会补数据）
 EMPTY_DB_DAYS = 7
+REFETCH_DAYS = 14  # 最近 14 天里不完整的日子会被重拉（见 docs/specs/ingest-refetch.md）
+LOW_BMR_RATIO = 0.9
 OPTIONAL_KINDS = {"nutrition"}
 
 Sleep = Callable[[float], None]
@@ -98,25 +101,32 @@ class _Runner:
         end: date,
         skip_existing_before: date | None,
         progress: Callable[[int, int], None] | None = None,
+        range_start: date | None = None,
+        extra_days: Callable[[], Sequence[date]] | None = None,
     ) -> SyncResult:
-        """拉取 [start, end] 的全部数据。skip_existing_before 之前已有 raw 的每日数据不重复请求。"""
+        """拉取 [start, end] 的全部数据。skip_existing_before 之前已有 raw 的每日数据不重复请求。
+
+        range_start：运动/体重范围拉取的起点（默认 start）。
+        extra_days：主循环完成后调用，返回需要整天重拉的日子（不完整日子）；
+        [start, end] 内的日子已拉过，会被排除。
+        """
         started = _now()
         result = SyncResult(days_ok=0, days_failed=0)
         try:
             self._fetch_meta()
-            self._fetch_ranges(start, end)
-            day = end
-            total, done = (end - start).days + 1, 0
-            while day >= start:  # 从新到旧，先拿到最有用的近期数据
-                if self._fetch_day(day, skip_existing_before):
-                    result.days_ok += 1
-                else:
-                    result.days_failed += 1
-                    result.failed_days.append(day)
-                day -= timedelta(days=1)
-                done += 1
+            self._fetch_ranges(range_start if range_start is not None else start, end)
+            days = [end - timedelta(days=i) for i in range((end - start).days + 1)]
+            total = len(days)
+            # 从新到旧，先拿到最有用的近期数据
+            for done, day in enumerate(days, start=1):
+                self._count(result, day, self._fetch_day(day, skip_existing_before))
                 if progress:
                     progress(done, total)
+            # 常规同步完成后再判断不完整日子（近期数据补全会改变 bmr 参考值）
+            if extra_days is not None:
+                extras = sorted({d for d in extra_days() if not start <= d <= end}, reverse=True)
+                for day in extras:
+                    self._count(result, day, self._fetch_day(day, None))
         except _Stop as stop:
             result.error = str(stop.args[0])
         result.failed_days.sort()
@@ -124,6 +134,14 @@ class _Runner:
             self.account_id, started, _now(), result.days_ok, result.days_failed, result.error
         )
         return result
+
+    @staticmethod
+    def _count(result: SyncResult, day: date, ok: bool) -> None:
+        if ok:
+            result.days_ok += 1
+        else:
+            result.days_failed += 1
+            result.failed_days.append(day)
 
     def _fetch_meta(self) -> None:
         self.optional("profile", "profile", "latest", self.source.fetch_profile)
@@ -184,13 +202,77 @@ def sync_account(
     today: date,
     sleep: Sleep = time.sleep,
 ) -> SyncResult:
-    """增量同步：从"最后一天往前 2 天"到 today；数据库为空时拉最近 7 天。"""
+    """增量同步：从"最后一天往前 2 天"到 today；数据库为空时拉最近 7 天。
+
+    库非空时另外整天重拉 incomplete_days() 给出的不完整日子，运动/体重范围拉取从
+    min(start, max(today − 13, first_day)) 开始，让手表晚同步的数据最终进库。
+    """
+    runner = _Runner(store, account_id, source, sleep)
     latest = store.latest_day(account_id)
     if latest is None:
         start = today - timedelta(days=EMPTY_DB_DAYS - 1)
-    else:
-        start = min(latest - timedelta(days=RECENT_DAYS - 1), today)
-    return _Runner(store, account_id, source, sleep).run(start, today, skip_existing_before=None)
+        return runner.run(start, today, skip_existing_before=None)
+    start = min(latest - timedelta(days=RECENT_DAYS - 1), today)
+    first = _first_stats_day(store, account_id)
+    if first is None:
+        return runner.run(start, today, skip_existing_before=None)
+    range_start = min(start, max(today - timedelta(days=REFETCH_DAYS - 1), first))
+    return runner.run(
+        start,
+        today,
+        skip_existing_before=None,
+        range_start=range_start,
+        extra_days=lambda: incomplete_days(store, account_id, today),
+    )
+
+
+def _first_stats_day(store: Store, account_id: int) -> date | None:
+    rows = store.query(account_id, "daily_stats")
+    return date.fromisoformat(rows[0]["day"]) if rows else None
+
+
+def incomplete_days(store: Store, account_id: int, today: date) -> list[date]:
+    """[max(today − 13, first_day), today − 3] 里看起来不完整的日子，升序。
+
+    某天不完整，当且仅当满足任一条件（docs/specs/ingest-refetch.md）：
+    1. 没有 stats 原始数据，或 daily_stats 没有这一天 / steps 为 None（steps = 0 不算空）
+    2. bmr_kcal < 0.9 × 参考值；参考值 = [today − 13, today] 里 steps 与 bmr_kcal 都不为
+       None 的日子的 bmr_kcal 中位数（没有这样的日子、或当天 bmr_kcal 为 None 时不判断）
+    3. 没有 sleep 原始数据，或 daily_sleep 没有这一天
+    first_day 为本账号最早有 daily_stats 行的日期；没有任何行时返回 []。
+    """
+    first = _first_stats_day(store, account_id)
+    if first is None:
+        return []
+    window_start = today - timedelta(days=REFETCH_DAYS - 1)
+    lo = max(window_start, first)
+    hi = today - timedelta(days=RECENT_DAYS)
+    if lo > hi:
+        return []
+    stats = {r["day"]: r for r in store.query(account_id, "daily_stats", window_start, today)}
+    sleep_days = {r["day"] for r in store.query(account_id, "daily_sleep", lo, hi)}
+    bmrs = [
+        r["bmr_kcal"]
+        for r in stats.values()
+        if r["steps"] is not None and r["bmr_kcal"] is not None
+    ]
+    ref = statistics.median(bmrs) if bmrs else None
+    out: list[date] = []
+    for i in range((hi - lo).days + 1):
+        day = lo + timedelta(days=i)
+        key = day.isoformat()
+        row = stats.get(key)
+        if not store.has_raw(account_id, "stats", key) or row is None or row["steps"] is None:
+            out.append(day)
+        elif (
+            ref is not None
+            and row["bmr_kcal"] is not None
+            and row["bmr_kcal"] < LOW_BMR_RATIO * ref
+        ):
+            out.append(day)
+        elif not store.has_raw(account_id, "sleep", key) or key not in sleep_days:
+            out.append(day)
+    return out
 
 
 def backfill_account(
