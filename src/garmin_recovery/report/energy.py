@@ -31,6 +31,7 @@ BURN_DAYS = 14
 CAL_DAYS = 28
 ETA_DAYS = 30  # 预计天数用"今天之前 30 天"的平均缺口
 HISTORY_DAYS = 30
+BEST_DAYS = 365  # 历史最长连续只看今天之前 365 天
 NEAR_RATIO = 0.7  # 月历"接近达标"：预计缺口 ≥ 0.7 × D
 EPS = 1e-9
 
@@ -235,7 +236,8 @@ class _Energy:
     def calibration_for(self, day: date) -> tuple[float, str | None]:
         if day not in self._k:
             win = self._past(day, CAL_DAYS)
-            comp = [self.complete(d) for d in win]
+            # 没有修正消耗（S' 为 None）的日子整天不进入校准区间（澄清 7）
+            comp = [self.complete(d) and self.s_prime(d, False) is not None for d in win]
             self._k[day] = calibration(
                 [self.intake(d) if c else None for d, c in zip(win, comp, strict=True)],
                 [self.s_prime(d, False) if c else None for d, c in zip(win, comp, strict=True)],
@@ -287,16 +289,18 @@ class _Energy:
         return deficit_met(proj, self.intake(day), True, self.rate)
 
     def streak_info(self, today: date) -> dict[str, Any]:
-        """以 today 为"今天"：current / best 只看今天之前的日子（从第一条饮食记录起）。"""
+        """以 today 为"今天"（3.2）：current 从昨天往前数（从第一条饮食记录起）；
+        best = 今天之前 365 天里的最长连续。"""
         first = min((d for d in self.logs if d < today), default=None)
         if first is None:
             return {"current": 0, "yesterday_met": False, "best": 0}
         days = [first + timedelta(days=i) for i in range((today - first).days)]
         met = [self.met(d) for d in days]
+        best_from = today - timedelta(days=BEST_DAYS)
         return {
             "current": streak(met),
             "yesterday_met": met[-1] is True and days[-1] == today - timedelta(days=1),
-            "best": best_streak(met),
+            "best": best_streak([m for d, m in zip(days, met, strict=True) if d >= best_from]),
         }
 
     # ------------------------------------------------------------ ETA

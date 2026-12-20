@@ -465,9 +465,10 @@ def create_app(
             m = re.fullmatch(r"(\d{4})-(\d{2})", month)
             if m is None or not 1 <= int(m.group(2)) <= 12:
                 raise HTTPException(422, "invalid month")
-            first = date(int(m.group(1)), int(m.group(2)), 1)
-            if first < date(2020, 1, 1) or first > today.replace(day=1):
+            year, mon = int(m.group(1)), int(m.group(2))
+            if year < 2020 or (year, mon) > (today.year, today.month):
                 raise HTTPException(422, "month out of range")
+            first = date(year, mon, 1)
         return deficit_calendar(store, user.account_id, first, today)
 
     @app.get("/api/trends")
