@@ -22,5 +22,31 @@
       "Bash(git push --force:*)",
       "Bash(git push origin main:*)"
     ]
+  },
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 30,
+            "async": true,
+            "command": "uvx --from git+https://github.com/timtingwei/agent-hub@cc278061a435e0ffe497f6ceeee326e466976325 agenthub-hook stop 2>/dev/null || true"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 15,
+            "async": true,
+            "command": "uvx --from git+https://github.com/timtingwei/agent-hub@cc278061a435e0ffe497f6ceeee326e466976325 agenthub-hook prompt >/dev/null 2>&1 || true"
+          }
+        ]
+      }
+    ]
   }
 }
