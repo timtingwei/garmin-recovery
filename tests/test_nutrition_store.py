@@ -28,6 +28,7 @@ from nutritionworld import (
 )
 from webworld import TZ_A, D, World, local_dt, make_world, utc_str
 
+from garmin_recovery.ingest.parse import ProfileRow, StatsRow
 from garmin_recovery.storage.db import Store
 
 LOSS = 500 / KCAL_PER_KG
@@ -213,11 +214,12 @@ def test_energy_day_no_logs(world: World) -> None:
 def test_energy_day_basic_fields(world: World, ns: Any) -> None:
     """A：消耗固定 2500，k = 1（没有校准数据），默认每周 0.5 kg → 建议 1950。用昨天（Y）。
 
-    deficit-health 决议 1：吃回对所有日子生效，Y 有 600 kcal 运动；这里把吃回比例设为 0，
-    只检查原有字段（吃回见 tests/test_deficit_a.py）。"""
+    deficit-health 决议 1：吃回对所有日子生效，Y 有 600 kcal 运动；只检查原有字段（吃回见
+    tests/test_deficit_a.py）。deficit-streak 重写：吃回比例改为 100（原来是 0）——新公式下过去
+    的日子 P = k × (S − E) + Ē + r × (E − Ē)，r = 1 时 P = S = 2500，额度仍是 1950。"""
     a = world.a.id
     set_burn(world.store, a, days_back(60), 2500)
-    ns.set_goal(a, None, 0.5, eat_back_pct=0)
+    ns.set_goal(a, None, 0.5, eat_back_pct=100)
     ns.add_log(a, Y, "breakfast", "x", 400)
     ns.add_log(a, Y, "lunch", "y", 700)
     e = energy(world, Y)
@@ -251,9 +253,10 @@ def test_energy_day_status_boundary(world: World, ns: Any) -> None:
 
 
 def test_energy_day_uses_goal_rate(world: World, ns: Any) -> None:
+    """deficit-streak 重写：吃回比例 100 → 过去的日子 P = S = 2500（见上一条），额度 2500 − 275。"""
     a = world.a.id
     set_burn(world.store, a, days_back(60), 2500)
-    ns.set_goal(a, 65.0, 0.25)
+    ns.set_goal(a, 65.0, 0.25, eat_back_pct=100)
     assert abs(energy(world).suggested_kcal - 2225) <= 1  # 2500 − 0.25 × 1100
 
 
@@ -276,24 +279,42 @@ def test_energy_day_floor_for_female(world: World, ns: Any) -> None:
 
 
 def test_energy_day_avg_burn_ignores_missing_days(world: World) -> None:
-    """B 只有 10 天消耗数据（3000 + i）：14 天平均只算有数据的天，缺失不当成 0。
-    决议 2：窗口 D−14 … D−1，有数据的是 D−9 … D−1，平均 3005 → 建议 2455。"""
-    e = energy(world, D, world.b.id)
-    assert abs(e.suggested_kcal - 2455) <= 1
+    """B 只有 10 天消耗数据：14 天平均只算有数据的天，缺失不当成 0。决议 2：窗口 D−14 … D−1。
+
+    deficit-streak 重写：平均消耗只在"今天"的公式里用（过去的日子 P = k × (S − E) + X），所以按
+    today=D 计算，并把 B 今天的数据改成上午的部分数据（S 很小，N = B − Ē）。
+    B 的 S' = 活动 700 + Garmin bmr 1500 = 2200（D−9 … D−1），Ē = (777 + 999) ÷ 9，E = 0，
+    r = 0.5 → P = 2200 − Ē + Ē ÷ 2 ≈ 2101.33 → 额度 1551。若缺失当 0：B ≈ 1414 → 额度只有下限。"""
+    b = world.b.id
+    world.store.upsert(b, [StatsRow(D, 70, 40, 80, 10, 1000, 400, 100, 300)])
+    ebar = (777 + 999) / 9
+    e = report_energy().energy_day(world.store, b, D, today=D)
+    assert e.projected_burn == pytest.approx(2200 - ebar / 2)
+    assert e.suggested_kcal == round(2200 - ebar / 2 - 550)
     assert e.floor_applied is False
 
 
 def test_energy_day_avg_burn_window_is_previous_14_days(world: World, ns: Any) -> None:
     """决议 2：14 天平均消耗 = D−14 … D−1，不含当天，也不含 D−15。
-    D−14 … D−1 为 2500，D 和 D−15 为 9000：正确口径 1950；含当天的口径 ≈ 2414。
-    deficit-health 决议 1：Y 有运动会带来吃回，这里把吃回比例设为 0 只检查消耗窗口。"""
+    D−14 … D−1 为 2500，D−15 为 9000：正确口径 1950；含 D−15 的口径 ≈ 2414。
+    deficit-health 决议 1：Y 有运动会带来吃回，这里把吃回比例设为 0 只检查消耗窗口。
+
+    deficit-streak 重写：平均消耗 B 只在"今天"的公式里用，所以按 today=D / today=Y 计算；
+    r = 0 时 P = k × max(B − Ē, S − E) + Ē，N = B − Ē 时 P = B。D 改成上午的部分数据（S 很小）；
+    Y 当"今天"时 S − E = 2500 − 600 < B − Ē，同样 P = B。
+    9000 的日子 Garmin bmr 保持 1900（多出的放进活动消耗）：否则 b_ref 变成 8400，D−14 … D−7 的
+    完整度 f ≈ 0.23 < 0.9，会被判为没有消耗数据（规格 0.3），测不到窗口
+    （PR #45 Implementer 指出）。"""
     a = world.a.id
     ns.set_goal(a, None, 0.5, eat_back_pct=0)
-    set_burn(world.store, a, days_back(60), 9000)
+    world.store.upsert(
+        a, [StatsRow(d, 55, 30, 90, 20, 8000, 9000, 7100, 1900) for d in days_back(60)]
+    )
     set_burn(world.store, a, days_back(14, D - timedelta(days=1)), 2500)
-    e = energy(world)
+    world.store.upsert(a, [StatsRow(D, 55, 30, 90, 20, 2000, 400, 100, 300)])
+    e = report_energy().energy_day(world.store, a, D, today=D)
     assert abs(e.suggested_kcal - 1950) <= 1
-    e_y = energy(world, Y)  # Y 的窗口是 D−15 … D−2：含一天 9000
+    e_y = report_energy().energy_day(world.store, a, Y, today=Y)  # 窗口 D−15 … D−2：含一天 9000
     assert abs(e_y.suggested_kcal - round((13 * 2500 + 9000) / 14 - 550)) <= 1
 
 
@@ -324,14 +345,23 @@ def test_energy_day_updates_after_change(world: World, ns: Any) -> None:
 # ---------------------------------------------------------------- 校准（端到端）
 
 
+def no_height_full_eat_back(world: World, ns: Any) -> None:
+    world.store.upsert(world.a.id, [ProfileRow("MALE", 1990, None, 190, "2026-11-01T00:00:00Z")])
+    ns.set_goal(world.a.id, None, 0.5, eat_back_pct=100)
+
+
 def calibration_world(world: World, ns: Any, gap: str | None = None) -> None:
     """A：Garmin 消耗固定 2400（真实 2500），D−28 … D−1 每天摄入 2000，
     D−120 … D−1 每天早上称重，体重每天下降 500/7700 kg（EMA 已稳定，趋势斜率相同）。
 
     gap = "flagged"：D−14 标记"没记全"且摄入记成 9000；gap = "empty"：D−14 没有任何记录。
     两种情况下最长连续完整区间都是 D−28 … D−15（14 天），k = 2500/2400，建议 = 2500 − 550。
+
+    deficit-streak 重写：资料去掉身高 → 退回 Garmin 基础代谢，S' = 2400（否则有称重时用公式
+    基础代谢）；吃回比例 100 → 过去的日子 P = k × (S − E) + E = k × 2400（今天 E = 0）。
     """
     a = world.a.id
+    no_height_full_eat_back(world, ns)
     set_burn(world.store, a, days_back(130), 2400)
     linear_weights(ns, a, D - timedelta(days=120), D - timedelta(days=1), 90.0, -LOSS)
     intakes = {d: 2000.0 for d in days_back(28, D - timedelta(days=1))}
@@ -355,8 +385,10 @@ def test_energy_day_calibrated_suggestion(world: World, ns: Any, gap: str | None
 
 
 def test_energy_day_insufficient_calibration_uses_k1(world: World, ns: Any) -> None:
-    """只有 10 天完整记录：k = 1，建议 = 2400 − 550。"""
+    """只有 10 天完整记录：k = 1，建议 = 2400 − 550。
+    deficit-streak 重写：同上，去掉身高、吃回 100。"""
     a = world.a.id
+    no_height_full_eat_back(world, ns)
     set_burn(world.store, a, days_back(130), 2400)
     linear_weights(ns, a, D - timedelta(days=120), D - timedelta(days=1), 90.0, -LOSS)
     log_days(ns, a, {d: 2000.0 for d in days_back(10, D - timedelta(days=1))})

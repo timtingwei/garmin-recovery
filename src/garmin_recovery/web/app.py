@@ -35,6 +35,7 @@ from garmin_recovery.jobs import EMPTY_BACKFILL, SyncManager
 from garmin_recovery.nutrition.store import NutritionStore
 from garmin_recovery.report.daily import daily_summary
 from garmin_recovery.report.energy import (
+    deficit_calendar,
     energy_day,
     eta_trend,
     kcal_trend,
@@ -452,6 +453,23 @@ def create_app(
         body["resting_hr"] = stats[0]["resting_hr"] if stats else None
         body["resp"] = sleep[0]["avg_resp"] if sleep else None
         return body
+
+    @app.get("/api/deficit/calendar")
+    async def deficit_calendar_api(request: Request, month: str | None = None) -> Any:
+        """缺口月历；month 缺省为账号时区本月，格式错误 / 早于 2020-01 / 晚于本月 → 422。"""
+        user = current(request)
+        today = today_of(user)
+        if month is None:
+            first = today.replace(day=1)
+        else:
+            m = re.fullmatch(r"(\d{4})-(\d{2})", month)
+            if m is None or not 1 <= int(m.group(2)) <= 12:
+                raise HTTPException(422, "invalid month")
+            year, mon = int(m.group(1)), int(m.group(2))
+            if year < 2020 or (year, mon) > (today.year, today.month):
+                raise HTTPException(422, "month out of range")
+            first = date(year, mon, 1)
+        return deficit_calendar(store, user.account_id, first, today)
 
     @app.get("/api/trends")
     async def trends(request: Request, metric: str | None = None, days: str | None = None) -> Any:

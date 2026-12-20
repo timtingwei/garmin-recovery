@@ -35,6 +35,8 @@ from nutritionworld import (
 )
 from webworld import D, World, make_world, window
 
+from garmin_recovery.ingest.parse import StatsRow
+
 Y = D - timedelta(days=1)
 
 ENERGY_KEYS = {
@@ -48,8 +50,15 @@ DELETED = (200, 204)
 @pytest.fixture
 def world() -> World:
     w = make_world()
-    set_burn(w.store, w.a.id, days_back(130), 2500)  # A：消耗固定 2500，建议 1950
+    set_burn(w.store, w.a.id, days_back(130), 2500)  # A：消耗固定 2500
     return w
+
+
+# deficit-streak 重写：今日可吃额度 = round(P − D)。A 今天 S = 2500（f = 1）、E = 0，
+# Ē = (600 + 250 + 300 + 550) ÷ 14，r = 0.5 → P = max(2500 − Ē, 2500) + Ē ÷ 2 ≈ 2560.71
+A_EBAR = 1700 / 14
+A_P = 2500 + A_EBAR / 2
+A_BUDGET = round(A_P - 550)  # 2011（原来的建议摄入是 1950）
 
 
 def food(c: Any, day: date | None = None) -> dict[str, Any]:
@@ -98,7 +107,7 @@ def test_food_empty_day(world: World) -> None:
     assert set(body["energy"]) >= ENERGY_KEYS
     assert body["energy"]["intake_kcal"] == 0
     assert body["energy"]["complete"] is False
-    assert abs(body["energy"]["suggested_kcal"] - 1950) <= 1
+    assert abs(body["energy"]["suggested_kcal"] - A_BUDGET) <= 1
 
 
 def test_today_energy_fields(world: World) -> None:
@@ -107,7 +116,7 @@ def test_today_energy_fields(world: World) -> None:
     assert e["intake_kcal"] == 0
     assert e["complete"] is False
     assert e["burn_kcal"] == 2500
-    assert abs(e["suggested_kcal"] - 1950) <= 1
+    assert abs(e["suggested_kcal"] - A_BUDGET) <= 1
     assert e["floor_applied"] is False
     assert e["status"] == "under"
 
@@ -372,8 +381,8 @@ def test_goal_default_and_update(world: World) -> None:
     goal = c.get("/api/goal").json()
     assert goal["target_kg"] == pytest.approx(65.0)
     assert goal["weekly_rate_kg"] == pytest.approx(0.25)
-    # 建议摄入随每周减重速度变化：2500 − 0.25 × 7700 / 7
-    assert abs(energy_json(world, c)["suggested_kcal"] - 2225) <= 1
+    # 额度随每周减重速度变化：round(P − 0.25 × 7700 / 7)（deficit-streak 重写，原 2225）
+    assert abs(energy_json(world, c)["suggested_kcal"] - round(A_P - 275)) <= 1
 
 
 # ================================================================ 体重
@@ -447,8 +456,12 @@ def test_trends_kcal_values_and_summary(world: World) -> None:
     # i → 消耗：完整天 2500，不完整天 2900 / 3100；今天的消耗取前 6 天的平均（含不含今天结果相同）
     burns = {6: 2500, 5: 2900, 4: 3100, 3: 2500, 2: 2500, 1: 2500}
     burns[0] = sum(burns.values()) // 6  # 2666
+    # deficit-streak：kcal 趋势用 S' = 活动 + 基础代谢 × f。这里固定 Garmin bmr = 1900
+    # （= b_ref，f = 1），
+    # 用活动消耗凑出全天消耗，使 S' = burns[i]（不依赖"退回 Garmin 基础代谢时用哪一个值"）
     for i, kcal in burns.items():
-        set_burn(world.store, a, [D - timedelta(days=i)], kcal)
+        world.store.upsert(a, [StatsRow(D - timedelta(days=i), 55, 30, 90, 20, 8000, kcal,
+                                        kcal - 1900, 1900)])  # fmt: skip
     intakes = {6: 2000.0, 5: 1800.0, 3: 2200.0, 2: 2600.0, 1: 2100.0, 0: 1500.0}  # i → 摄入
     for i, kcal in intakes.items():
         ns.add_log(a, D - timedelta(days=i), "lunch", "x", kcal)

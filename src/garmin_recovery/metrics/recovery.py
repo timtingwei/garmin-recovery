@@ -29,6 +29,7 @@ class Recovery:
     hrv_range: tuple[float, float] | None
     rhr_range: tuple[float, float] | None
     alerts: tuple[str, ...]
+    hrv_nights: int = 0  # 当天之前 30 天里有效 HRV（> 0）的晚数，由 report 层填入
 
 
 def _phi(x: float) -> float:

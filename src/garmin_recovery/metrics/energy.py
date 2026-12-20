@@ -1,4 +1,5 @@
-"""热量与体重（纯函数）。公式见 docs/specs/nutrition-weight.md「减重分析」。"""
+"""热量与体重（纯函数）。公式见 docs/specs/nutrition-weight.md「减重分析」和
+docs/specs/deficit-streak.md（消耗口径、统一口径、连续达成）。"""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ STEPS_PER_MINUTE = 100
 MIN_COMPLETE_DAYS = 7
 K_MIN, K_MAX = 0.80, 1.20
 FLOOR_FEMALE, FLOOR_OTHER = 1200, 1500
+MIN_DAY_FRACTION = 0.9
 
 
 def ema(values: Sequence[float | None], alpha: float = 0.25) -> list[float | None]:
@@ -102,7 +104,7 @@ def suggested_intake(
     kcal = round(
         k * avg_burn - target_deficit(weekly_rate_kg) + eat_back_pct / 100 * extra_exercise_kcal
     )
-    floor = FLOOR_FEMALE if (sex or "").upper() == "FEMALE" else FLOOR_OTHER
+    floor = _floor(sex)
     if kcal < floor:
         return floor, True
     return int(kcal), False
@@ -115,17 +117,142 @@ def target_deficit(weekly_rate_kg: float) -> float:
 
 def projected_burn(
     burn_so_far: float | None,
-    avg_burn: float,
-    avg_exercise: float,
+    avg_burn: float | None,
+    avg_exercise: float | None,
     exercise_today: float,
     k: float,
-) -> float:
-    """今天的预计全天消耗 P = max(截至目前的消耗（没有时为 0）, k × (B − Ē) + E)。
+    eat_back_pct: int,
+    *,
+    is_today: bool,
+) -> float | None:
+    """预计全天消耗 P = N + X（docs/specs/deficit-streak.md 1.2）。
 
-    B = 过去 14 天平均全天消耗，Ē = 过去 14 天平均运动消耗，E = 今天运动消耗，k = 体重校准系数。
-    白天 Garmin 的消耗只算到当前时刻，所以用"平时不含运动的消耗 + 今天的运动"估算全天。
+    S = burn_so_far（修正后消耗 S'；今天为截至目前），B = avg_burn，Ē = avg_exercise，
+    E = exercise_today，r = eat_back_pct / 100：
+        今天        N = k × max(B − Ē, S − E)     （S 为 None 时 N = k × (B − Ē)）
+        过去的日子  N = k × (S − E)                （S 为 None → P = None）
+        计入的运动  X = Ē + r × (E − Ē)            （r = 1 → E；r = 0 → Ē；双向生效）
+    没有 14 天消耗数据（B 或 Ē 为 None）时 X = E；今天 N = k × S（S 也为 None → None），
+    过去的日子 N 不变。
     """
-    return max(burn_so_far or 0.0, k * (avg_burn - avg_exercise) + exercise_today)
+    s, e = burn_so_far, exercise_today
+    if avg_burn is None or avg_exercise is None:
+        return None if s is None else k * (s if is_today else s - e) + e
+    x = avg_exercise + eat_back_pct / 100 * (e - avg_exercise)
+    if not is_today:
+        return None if s is None else k * (s - e) + x
+    base = avg_burn - avg_exercise
+    return k * (base if s is None else max(base, s - e)) + x
+
+
+def daily_budget(
+    projected: float | None, weekly_rate_kg: float, sex: str | None
+) -> tuple[int | None, bool]:
+    """今日可吃额度，返回 (额度, 是否触发安全下限)。
+
+    额度 = max(安全下限, round(P − D))，D = 每周目标减重 × 7700 / 7；
+    安全下限：女性（sex = FEMALE，不区分大小写）1200，其他 1500；正好等于下限不算触发。
+    P 为 None → (None, False)。
+    """
+    if projected is None:
+        return None, False
+    kcal = round(projected - target_deficit(weekly_rate_kg))
+    floor = _floor(sex)
+    if kcal < floor:
+        return floor, True
+    return int(kcal), False
+
+
+def _floor(sex: str | None) -> int:
+    return FLOOR_FEMALE if (sex or "").upper() == "FEMALE" else FLOOR_OTHER
+
+
+def deficit_met(
+    projected: float | None, intake: float | None, complete: bool, weekly_rate_kg: float
+) -> bool:
+    """某天是否达到缺口目标（1.4）：记录完整 且 P 不为 None 且 P − 摄入 ≥ D（等于也算）。
+
+    D = 每周目标减重 × 7700 / 7；intake 为 None（没有饮食记录）→ False。
+    """
+    if not complete or projected is None or intake is None:
+        return False
+    return projected - intake >= target_deficit(weekly_rate_kg) - 1e-9
+
+
+def streak(met: Sequence[bool | None]) -> int:
+    """连续达成天数 = 从序列末尾往前数连续 True 的个数。
+
+    序列按日期升序，最后一项为昨天；None = 跳过（不中断也不累计），False 中断。
+    """
+    n = 0
+    for m in reversed(met):
+        if m is None:
+            continue
+        if not m:
+            break
+        n += 1
+    return n
+
+
+def best_streak(met: Sequence[bool | None]) -> int:
+    """历史最长连续达成 = max(各段连续 True 的长度)；None 跳过，False 中断。"""
+    best = cur = 0
+    for m in met:
+        if m is None:
+            continue
+        cur = cur + 1 if m else 0
+        best = max(best, cur)
+    return best
+
+
+def bmr_mifflin(
+    weight_kg: float | None, height_cm: float | None, age: int | None, sex: str | None
+) -> float | None:
+    """公式基础代谢 F（Mifflin-St Jeor，kcal/天）。
+
+        女        F = 10 × 体重kg + 6.25 × 身高cm − 5 × 年龄 − 161
+        男        F = 10 × 体重kg + 6.25 × 身高cm − 5 × 年龄 + 5
+        其他/未知 F = 10 × 体重kg + 6.25 × 身高cm − 5 × 年龄 − 78（男女平均）
+    sex 不区分大小写；体重、身高、年龄任一缺失 → None。
+    参考：Mifflin MD et al. (1990) A new predictive equation for resting energy expenditure
+    in healthy individuals. Am J Clin Nutr 51:241–247
+    """
+    if weight_kg is None or height_cm is None or age is None:
+        return None
+    base = 10 * weight_kg + 6.25 * height_cm - 5 * age
+    sx = (sex or "").upper()
+    return base + (-161 if sx == "FEMALE" else 5 if sx == "MALE" else -78)
+
+
+def day_fraction(garmin_bmr: float | None, ref_bmr: float | None) -> float | None:
+    """当天完整度 f = min(1, 当天 Garmin bmr ÷ 参考 bmr b_ref)。
+
+    b_ref = 当天之前 14 天里步数不为空的日子的 Garmin bmr 中位数（由调用方计算）；
+    任一为 None 或 ref ≤ 0 → None。
+    """
+    if garmin_bmr is None or ref_bmr is None or ref_bmr <= 0:
+        return None
+    return min(1.0, garmin_bmr / ref_bmr)
+
+
+def adjusted_burn(
+    active_kcal: float | None,
+    steps: int | None,
+    bmr: float | None,
+    fraction: float | None,
+    *,
+    is_today: bool,
+) -> float | None:
+    """修正后全天消耗 S' = active_kcal + bmr × f（docs/specs/deficit-streak.md 0.3）。
+
+    bmr 为调用方选好的公式值 F 或 Garmin 参考值。步数为空（0 不算空）、active / bmr / f
+    任一为空 → None；过去的日子 f < 0.9 也 → None（只拿到部分数据）；今天 f < 0.9 照常计算。
+    """
+    if steps is None or active_kcal is None or bmr is None or fraction is None:
+        return None
+    if not is_today and fraction < MIN_DAY_FRACTION - 1e-9:
+        return None
+    return active_kcal + bmr * fraction
 
 
 def walk_equivalent(kcal: float, kcal_per_step: float | None) -> tuple[int, int]:
