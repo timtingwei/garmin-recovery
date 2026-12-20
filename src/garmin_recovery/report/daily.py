@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -158,6 +158,8 @@ class _Data:
             ],
             resp_history=self.history(self.sleep, day, "avg_resp"),
         )
+        hrv_history = self.history(self.hrv, day, "last_night_avg")
+        rec = replace(rec, hrv_nights=sum(1 for v in hrv_history if v is not None and v > 0))
         st = self.strain(day)
         sl = self.sleep.get(day) or {}
         activities = [
