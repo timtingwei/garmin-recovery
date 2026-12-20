@@ -263,6 +263,8 @@ async function syncNow() {
 // 当前停在健康数据页面时立即重新加载它（不管是哪条异步路径清空的缓存，都不会停在"加载中"）（Codex PR 26）
 function clearDataCaches() {
   Object.assign(state, { todayCache: {}, baseDay: null, todayDay: null, calCache: {} }); state.trend.data = {};
+  // 月历的"本月"也随日期基准失效（页面跨月开着，同步后要能切到新的本月，Codex PR 47）
+  Object.assign(state.trend, { month: null, nowMonth: null, calSel: null });
   state.sport = { items: [], more: false, selected: null, loaded: false };
   state.food.cache = {};
   if (state.me && state.page !== "me") { const gen = state.gen; setTimeout(() => { if (gen === state.gen && state.page !== "me") go(state.page); }); }

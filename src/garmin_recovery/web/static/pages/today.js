@@ -56,7 +56,8 @@ function energyCards(state, t) {
     : '<button class="dc-done" data-finish-today>今天吃完了</button>';
   const buttons = `<div class="dc-btns"><button class="more" data-goto-food>记录饮食</button>${finish}</div>`;
   const met = todayMet(en, done);
-  const streak = en.streak ? streakCard(en.streak, { isToday, met, week: weekOf(t.day, state.baseDay, state.calCache), pop: state.streakPop }) : "";
+  const gap = done && !met && en.deficit_today != null ? en.target_deficit - en.deficit_today : null;
+  const streak = en.streak ? streakCard(en.streak, { isToday, met, gap, week: weekOf(t.day, state.baseDay, state.calCache), pop: state.streakPop }) : "";
   return deficitCard(en, { isToday, done, buttons, id: "d-deficit" }) + streak;
 }
 

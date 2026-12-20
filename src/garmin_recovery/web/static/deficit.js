@@ -5,6 +5,10 @@ const n0 = (v) => (v == null ? "—" : Math.round(v).toLocaleString());
 // 进度条下方、明细后面的提示。done = 今天已点"今天吃完了"（且未取消）
 function tip(en, isToday, done) {
   const D = en.target_deficit, a = en.deficit_today, left = en.remaining_kcal;
+  // 点了"今天吃完了"但缺口不够（包括触发安全下限、还可以吃 ≥ 0 的情况）：确认未达成（规格 3.2，Codex PR 47）
+  if (isToday && done && a < D) {
+    return `<div class="dc-tip warn">今天差 <b>${n0(D - a)}</b>，明天继续 💪${a > 0 ? `<br><span class="reason">缺口 ${n0(a)} 依然在帮你减重</span>` : ""}</div>`;
+  }
   if (left >= 0) {
     if (a < D) return "";  // 只在触发安全下限时出现，由下限提示说明
     return isToday
@@ -13,7 +17,6 @@ function tip(en, isToday, done) {
   }
   if (!isToday) return `<div class="dc-tip warn">当天差 <b>${n0(D - a)}</b> 没有达成</div>`;
   const still = a > 0 ? `<br><span class="reason">走不完也不要紧，缺口 ${n0(a)} 依然在帮你减重</span>` : "";
-  if (done) return `<div class="dc-tip warn">今天差 <b>${n0(D - a)}</b>，明天继续 💪${a > 0 ? `<br><span class="reason">缺口 ${n0(a)} 依然在帮你减重</span>` : ""}</div>`;
   return `<div class="dc-tip warn">多走约 <b>${n0(en.steps_equiv)}</b> 步（快走约 ${en.walk_minutes} 分钟）就能补回${still}</div>`;
 }
 

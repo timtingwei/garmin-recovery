@@ -38,8 +38,9 @@ export function todayMet(en, done) {
   return done && en.deficit_today != null && en.deficit_today >= en.target_deficit;
 }
 
-function message(n, best, current, met, isToday) {
+function message(n, best, current, met, isToday, gap) {
   if (!isToday) return current > 0 ? `截至前一天已连续达成 ${current} 天` : "这天之前没有连续达成";
+  if (gap != null) return `今天差 ${Math.round(gap).toLocaleString()}，明天继续 💪`;  // 点了"今天吃完了"但缺口不够
   const next = MILES.find((m) => m > n);
   if (n === 0) return best > 0 ? `上次连续 ${best} 天，已经证明你做得到。今天达成就重新开始 💪` : "今天达成就是第 1 天";
   if (met && MILES.includes(n)) return `连续 ${n} 天达成！解锁新徽章 🏅`;
@@ -62,8 +63,8 @@ function weekDots(week, met) {
   }).join("")}</div>`;
 }
 
-/** opts：{isToday, met（today_met）, week, pop（刚达成，火焰动一下）} */
-export function streakCard(streak, { isToday, met, week, pop = false }) {
+/** opts：{isToday, met（today_met）, week, pop（刚达成，火焰动一下）, gap（点了"今天吃完了"但缺口不够时差多少）} */
+export function streakCard(streak, { isToday, met, week, pop = false, gap = null }) {
   const current = streak.current || 0, best = streak.best || 0;
   const n = current + (isToday && met ? 1 : 0);
   const next = MILES.find((m) => m > n), prev = [...MILES].reverse().find((m) => m <= n) || 0;
@@ -73,7 +74,7 @@ export function streakCard(streak, { isToday, met, week, pop = false }) {
     <h2>连续达成 <span class="reason">历史最长 ${Math.max(best, n)} 天</span></h2>
     <div class="sk-top">
       <div class="sk-flame ${n === 0 ? "cold" : ""} ${pop ? "pop" : ""}">🔥</div>
-      <div><div class="sk-num num" data-streak-days>${n}<span>天</span></div><div class="reason sk-msg">${message(n, best, current, met, isToday)}</div></div>
+      <div><div class="sk-num num" data-streak-days>${n}<span>天</span></div><div class="reason sk-msg">${message(n, best, current, met, isToday, gap)}</div></div>
     </div>
     ${weekDots(week, isToday && met)}
     <div class="reason sk-mile">${next ? `距离「${next} 天」徽章还有 ${next - n} 天` : "四个徽章都已点亮"}<div class="meter sk-bar"><i style="width:${prog * 100}%"></i></div></div>
