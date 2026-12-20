@@ -710,3 +710,85 @@ def test_regression_incomplete_days_judged_after_regular_sync(store: Store, acc:
     assert (result.days_ok, result.days_failed) == (3 + len(old_low), 0)
     for d in RECENT | old_low:
         assert stats_row(store, acc, d)[0]["bmr_kcal"] == BMR
+
+
+# ---------------------------------------------------------------- 验收补测（/verify PR #44）
+
+
+def test_verify_still_incomplete_day_inside_window_not_refetched_again(
+    store: Store, acc: int
+) -> None:
+    """验收 4 / 接口定义：常规窗口 [start, today] 内的日子在常规同步后仍不完整时，
+    也不能作为重拉日再请求一次（只排除窗口内的，窗口外的照常重拉）。
+    latest_day = today−5 → start = today−7；Garmin 对 today−6 仍返回步数为空。"""
+    seed(store, acc, days=range(5, 20), overrides={9: {"stats": no_steps}})
+
+    def daily(kind: str, day: date) -> Any:
+        p = daily_payload(kind, day)
+        return no_steps(p) if kind == "stats" and day == ago(6) else p
+
+    src = FakeSource(daily=daily)
+    result = sync_account(store, acc, src, TODAY, sleep=FakeSleep())
+    assert ago(6) in sync.incomplete_days(store, acc, TODAY)  # 同步后仍不完整
+    assert requested_days(src) == span(7, 0) | {ago(9)}
+    assert_no_duplicate_daily_requests(src)
+    assert (result.days_ok, result.days_failed) == (9, 0)
+
+
+def test_verify_backfill_does_not_refetch_and_progress_unchanged(store: Store, acc: int) -> None:
+    """接口定义：重拉只发生在 sync_account；backfill_account 不重拉窗口外的不完整日子，
+    progress(已完成, 总数) 的总数仍是 backfill 的天数，范围拉取仍从 backfill 起点开始。"""
+    seed(store, acc, overrides={6: {"stats": no_steps}, 9: {"sleep": MISSING}})
+    progress: list[tuple[int, int]] = []
+    src, slp = source_and_sleep()
+    result = backfill_account(
+        store, acc, src, TODAY, 3, sleep=slp, progress=lambda d, t: progress.append((d, t))
+    )
+    assert requested_days(src) == RECENT
+    assert progress == [(1, 3), (2, 3), (3, 3)]
+    assert (result.days_ok, result.days_failed) == (3, 0)
+    assert min(s for s, _ in src.calls_of("fetch_activities")) == ago(2)
+
+
+def test_verify_raw_without_stats_rows_no_refetch(store: Store, acc: int) -> None:
+    """澄清 1、2 边界：库里有每日原始数据但没有任何 daily_stats 行（first_day 不存在）时
+    不重拉，范围拉取仍从 start 开始（与改动前相同）。"""
+    for kind in DAILY_KINDS:
+        if kind != "stats":
+            store.apply_raw(acc, kind, TODAY.isoformat(), daily_payload(kind, TODAY))
+    assert store.latest_day(acc) == TODAY
+    assert store.query(acc, "daily_stats") == []
+    assert sync.incomplete_days(store, acc, TODAY) == []
+    src, slp = source_and_sleep()
+    result = sync_account(store, acc, src, TODAY, sleep=slp)
+    assert requested_days(src) == RECENT
+    assert min(s for s, _ in src.calls_of("fetch_activities")) == ago(2)
+    assert result.days_ok == 3
+
+
+def test_verify_first_day_after_window_end_returns_empty(store: Store, acc: int) -> None:
+    """澄清 1 边界：first_day 晚于 today−3（只同步过最近 2 天）时候选窗口为空，
+    不重拉；范围拉取从 max(today−13, first_day) 与 start 的较小者开始。"""
+    seed(store, acc, days=range(2), overrides={1: {"stats": no_steps}})
+    assert sync.incomplete_days(store, acc, TODAY) == []
+    src, slp = source_and_sleep()
+    sync_account(store, acc, src, TODAY, sleep=slp)
+    assert requested_days(src) == RECENT
+    assert min(s for s, _ in src.calls_of("fetch_activities")) == ago(2)
+
+
+def test_verify_stop_in_regular_sync_skips_refetch(store: Store, acc: int) -> None:
+    """验收 7：常规同步阶段就认证失效时立即停止，不再进入重拉阶段。"""
+    seed(store, acc, overrides={6: {"stats": no_steps}})
+
+    def fail(name: str, args: tuple[Any, ...]) -> BaseException | None:
+        if name == "fetch_daily" and args[1] == ago(1):
+            return AuthExpired("expired")
+        return None
+
+    src, slp = source_and_sleep(fail=fail)
+    result = sync_account(store, acc, src, TODAY, sleep=slp)
+    assert result.error == "auth_expired"
+    assert refetched_days(src) == set()
+    assert src.calls[-1][0] == "fetch_daily" and src.calls[-1][1][1] == ago(1)
+    assert [r["error"] for r in store.query(acc, "sync_log")] == ["auth_expired"]
