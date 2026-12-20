@@ -301,10 +301,15 @@ def test_energy_day_avg_burn_window_is_previous_14_days(world: World, ns: Any) -
 
     deficit-streak 重写：平均消耗 B 只在"今天"的公式里用，所以按 today=D / today=Y 计算；
     r = 0 时 P = k × max(B − Ē, S − E) + Ē，N = B − Ē 时 P = B。D 改成上午的部分数据（S 很小）；
-    Y 当"今天"时 S − E = 2500 − 600 < B − Ē，同样 P = B。"""
+    Y 当"今天"时 S − E = 2500 − 600 < B − Ē，同样 P = B。
+    9000 的日子 Garmin bmr 保持 1900（多出的放进活动消耗）：否则 b_ref 变成 8400，D−14 … D−7 的
+    完整度 f ≈ 0.23 < 0.9，会被判为没有消耗数据（规格 0.3），测不到窗口
+    （PR #45 Implementer 指出）。"""
     a = world.a.id
     ns.set_goal(a, None, 0.5, eat_back_pct=0)
-    set_burn(world.store, a, days_back(60), 9000)
+    world.store.upsert(
+        a, [StatsRow(d, 55, 30, 90, 20, 8000, 9000, 7100, 1900) for d in days_back(60)]
+    )
     set_burn(world.store, a, days_back(14, D - timedelta(days=1)), 2500)
     world.store.upsert(a, [StatsRow(D, 55, 30, 90, 20, 2000, 400, 100, 300)])
     e = report_energy().energy_day(world.store, a, D, today=D)
