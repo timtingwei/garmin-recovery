@@ -1,7 +1,7 @@
 import { bars, css, kcal as kcalChart, line, niceRange, ticksFor, weight as weightChart } from "../charts.js";
 import { WK, hm } from "../util.js";
 
-export const CHARTS = [["recovery", "恢复"], ["hrv", "HRV"], ["rhr", "静息心率"], ["sleep", "睡眠"], ["strain", "负荷"], ["kcal", "热量缺口"], ["weight", "体重"], ["eta", "预计达成"], ["activity_days", "运动频次"], ["health", "健康分"]];
+export const CHARTS = [["recovery", "恢复"], ["hrv", "HRV"], ["rhr", "静息心率"], ["sleep", "睡眠"], ["strain", "负荷"], ["kcal", "热量缺口"], ["deficit", "缺口月历"], ["weight", "体重"], ["eta", "预计达成"], ["activity_days", "运动频次"], ["health", "健康分"]];
 const zoneColor = (v) => css(v >= 67 ? "--good" : v >= 34 ? "--warn" : "--bad");
 const f1 = (v) => v == null ? "—" : (Math.round(v * 10) / 10).toString();
 const f0 = (v) => v == null ? "—" : Math.round(v).toLocaleString();
@@ -22,10 +22,50 @@ function calendar(points, days) {
     <div class="legend" style="margin-top:8px"><span>格子颜色越深 = 运动时间越长</span>${dense ? "<span>90 天视图只显示颜色，切到 7/30 天可看时长和卡路里</span>" : "<span>上：时长（分钟）　下：消耗（kcal）</span>"}</div>`;
 }
 
+// 缺口月历（规格 3.3）：data = GET /api/deficit/calendar 的结果；sel = 点选的日期
+const CAL_CLASS = { met: "ok", near: "near", missed: "miss", incomplete: "none", no_data: "none", today: "today", future: "future" };
+export function prevMonth(m) { const [y, mo] = m.split("-").map(Number); return mo === 1 ? `${y - 1}-12` : `${y}-${String(mo - 1).padStart(2, "0")}`; }
+export function nextMonth(m) { const [y, mo] = m.split("-").map(Number); return mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, "0")}`; }
+
+function dayDetail(d, D) {
+  const name = `${+d.day.slice(5, 7)} 月 ${+d.day.slice(8)} 日`;
+  if (d.status === "today") return `${name}（今天）：还没结束，结果明天出来`;
+  if (d.status === "incomplete") return `${name}：饮食没记全，不计入`;
+  if (d.status === "no_data") return `${name}：这天没有手表消耗数据，不计入`;
+  const ok = d.status === "met";
+  return `${name}：缺口 <b class="num">${f0(d.deficit)}</b> / 目标 ${f0(D)} ${ok ? "✅ 达成" : `· 差 ${f0(D - d.deficit)}`}`;
+}
+
+export function deficitCalendar(data, sel, nowMonth) {
+  const [y, m] = data.month.split("-").map(Number), D = data.target_deficit, s = data.summary;
+  const offset = (new Date(Date.UTC(y, m - 1, 1)).getUTCDay() + 6) % 7;
+  let cells = ["一", "二", "三", "四", "五", "六", "日"].map((w) => `<div class="wd">${w}</div>`).join("") + "<div></div>".repeat(offset);
+  for (const d of data.days) {
+    const st = d.status, n = +d.day.slice(8), future = st === "future";
+    const sub = st === "today" ? "今天" : st === "incomplete" ? "没记全" : st === "no_data" ? "无数据" : future ? "" : f0(d.deficit);
+    cells += `<button class="c ${CAL_CLASS[st] || ""}${d.day === sel ? " sel" : ""}" ${future ? "disabled" : `data-cal-day="${d.day}"`} aria-label="${d.day}">${n}<small class="num">${sub}</small></button>`;
+  }
+  const pick = sel && data.days.find((d) => d.day === sel);
+  const canNext = data.month < nowMonth, canPrev = data.month > "2020-01";
+  return `<div class="dc-cal-head"><button data-cal-month="${prevMonth(data.month)}" aria-label="上个月" ${canPrev ? "" : "disabled"}>‹</button><b>${y} 年 ${m} 月</b><button data-cal-month="${nextMonth(data.month)}" aria-label="下个月" ${canNext ? "" : "disabled"}>›</button></div>
+    <div class="dc-cal-sum">
+      <div><b class="num">${s.met_days}<small> / ${s.complete_days}</small></b>达标天数</div>
+      <div><b class="num">${s.best_streak}</b>本月最长连续</div>
+      <div><b class="num">${(s.total_deficit_kcal / 7700).toFixed(1)}</b>累计缺口约 kg</div>
+    </div>
+    <div class="dc-cal">${cells}</div>
+    <div class="legend" style="margin-top:10px"><span><i style="background:var(--good)"></i>达标</span><span><i style="background:color-mix(in srgb, var(--good) 25%, var(--surface))"></i>接近（≥70%）</span><span><i style="background:var(--surface-2)"></i>未达标</span><span><i style="border:1.5px dashed var(--line)"></i>没记全 / 无数据</span></div>
+    <div class="dc-detail">${pick ? dayDetail(pick, D) : "点按某一天查看当天的缺口"}</div>
+    <p class="reason">只统计饮食记全的日子。格子里的数字是当天的缺口（kcal），目标 ${f0(D)}。</p>`;
+}
+
 export function render(state, data) {
   const { chart, range } = state.trend;
   let title = "", body = "", stats = [];
-  if (!data) {
+  if (chart === "deficit") {
+    title = "缺口月历：哪几天达到了缺口目标";
+    body = data ? deficitCalendar(data, state.trend.calSel, state.trend.nowMonth) : '<div class="loading">加载中…</div>';
+  } else if (!data) {
     body = '<div class="loading">加载中…</div>';
   } else {
     const p = data.points, s = data.summary;
@@ -44,7 +84,7 @@ export function render(state, data) {
       case "strain": title = "每日负荷（0–21）"; body = bars(p, 0, 21, [0, 7, 14, 21], css("--strain"), undefined, (v) => `负荷 ${v}`);
         stats = [["平均负荷", f1(s.avg)], ["高负荷（≥14）", s.high_days + " 天"], ["最高", f1(s.max)]]; break;
       case "kcal": { title = "每日摄入、消耗与缺口（kcal）";
-        body = kcalChart(p) + `<div class="legend" style="margin-top:8px"><span><i style="background:var(--burn)"></i>消耗（Garmin）</span><span><i style="background:var(--intake)"></i>摄入</span><span>浅色 = 没记全，不计入</span>${range <= 7 ? "<span>柱顶数字 = 当日缺口</span>" : ""}</div>`;
+        body = kcalChart(p) + `<div class="legend" style="margin-top:8px"><span><i style="background:var(--burn)"></i>消耗（手表活动 + 公式基础代谢）</span><span><i style="background:var(--intake)"></i>摄入</span><span>浅色 = 没记全，不计入</span>${range <= 7 ? "<span>柱顶数字 = 当日缺口</span>" : ""}</div>`;
         stats = [["平均摄入", f0(s.avg_intake)], ["平均消耗", f0(s.avg_burn)], ["平均缺口", f0(s.avg_deficit)], ["理论减重", s.theoretical_kg == null ? "—" : s.theoretical_kg.toFixed(1) + " kg"], ["漏记", s.missing_days + " 天"]]; break; }
       case "weight": title = "体重（kg）：点为每次称重，线为趋势"; body = weightChart(p);
         stats = [["当前趋势", s.current_trend == null ? "—" : s.current_trend.toFixed(1) + " kg"], ["区间变化", s.change_kg == null ? "—" : (s.change_kg > 0 ? "+" : "") + s.change_kg.toFixed(1) + " kg"], ["每周速度", s.weekly_rate_kg == null ? "—" : (s.weekly_rate_kg > 0 ? "+" : "") + s.weekly_rate_kg.toFixed(2) + " kg"]]; break;
@@ -71,11 +111,11 @@ export function render(state, data) {
         stats = [["运动天数", `${s.active_days} / ${range} 天`], ["总时长", hm(s.total_duration_s / 3600)], ["总消耗", s.total_kcal.toLocaleString() + " kcal"], ["每周平均", f1(s.avg_active_days_per_week) + " 天"]]; break;
     }
   }
-  const charts = CHARTS.filter(([k]) => state.me.settings.show_food || !["kcal", "weight", "eta"].includes(k))
+  const charts = CHARTS.filter(([k]) => state.me.settings.show_food || !["kcal", "deficit", "weight", "eta"].includes(k))
     .filter(([k]) => state.me.settings.show_recovery || !["recovery", "hrv", "strain"].includes(k));
   return `
   <div class="page-head"><h1>趋势</h1></div>
-  <div class="toolbar"><div class="seg" role="group" aria-label="时间范围">${[7, 30, 90].map((r) => `<button data-range="${r}" aria-pressed="${range === r}">${r} 天</button>`).join("")}</div></div>
+  <div class="toolbar"${chart === "deficit" ? " hidden" : ""}><div class="seg" role="group" aria-label="时间范围">${[7, 30, 90].map((r) => `<button data-range="${r}" aria-pressed="${range === r}">${r} 天</button>`).join("")}</div></div>
   <div class="chips" role="group" aria-label="图表">${charts.map(([k, t]) => `<button class="chip" data-chart="${k}" aria-pressed="${chart === k}">${t}</button>`).join("")}</div>
   <div class="grid trend" style="margin-top:12px">
     <section class="card chart"><h2>${title}</h2>${body}</section>
