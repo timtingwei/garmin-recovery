@@ -1,6 +1,6 @@
 # 项目进度（Lead 维护）
 
-- 更新：2026-12-20
+- 更新：2026-12-21
 - 用途：换机器、换会话、换人时的交接文档。**每台电脑开工前先读这里，再看 `gh issue list`。**
 - 分工：Issue 的 `stage:*` 标签记录"现在轮到谁"；本文件记录"全局做到哪、还剩什么"。
 - 维护时机：规格派发、PR 合并、新增待办或已知问题时，由 Lead 更新（见 docs/workflow.md）。
@@ -8,7 +8,7 @@
 ## 进行中
 | 功能 | 规格 | Issue / PR | 当前阶段 | 负责 |
 |---|---|---|---|---|
-| 消耗口径修正、缺口卡片统一、连续达成、缺口月历、HRV 进度——PR B：界面与算法说明（PR A 后端已合并 #45） | specs/deficit-streak.md | #41 | stage:tests | Tester（test-writer） |
+| （无） | | | | |
 
 ## 待办（按优先级）
 - [ ] #9 ingest：运动记录补存距离（distance_m）——补 parse、表结构迁移、测试，然后 rebuild；运动列表和详情页会用到
@@ -29,9 +29,11 @@
 | 修复：网页文件不长期缓存 | — | #37 | 2026-11-23 |
 | 同步时重拉不完整的日子 | specs/ingest-refetch.md | #44 | 2026-12-20 |
 | 消耗口径修正、缺口统一、连续达成、月历、HRV 进度（PR A 后端） | specs/deficit-streak.md | #45 | 2026-12-20 |
+| 同上（PR B 界面与算法说明） | specs/deficit-streak.md | #47 | 2026-12-21 |
 
 ## 已知问题 / 运维提醒
-- **GitHub Actions 因账单问题停止运行（2026-12-19 起）**：私有仓库的 CI 不启动，main 上不构建镜像，#44 #45 合并后还没部署到 NAS。修好账单后在 Actions 里重新运行 main 的最新一次 workflow，再按下面的方式更新 NAS
+- **待部署**：#44 #45 #47 已合并、main 的镜像已构建，NAS 上还是旧版本；按下面的 NAS 更新方式拉取 latest 后上线（2026-12-21）
+- 仓库已改为公开（2026-12-20），GitHub Actions 免费运行，不再受账单影响
 - 冒烟方式：分支 `src` + `smoke_check.py` 打包，用户手动传到 NAS 的 `/share/Container/garmin-recovery/smoke*/`，在容器终端里用 PYTHONPATH 加载分支代码、GARMIN_DB_PATH 指向正式库的 sqlite 副本运行（开发机连不到 NAS 的 TCP 端口）
 - Garmin 每分钟心率只保留约 4–5 个月，同步不能中断这么久，否则历史数据无法补回
 - 家人账号 12-02 的一条 Garmin 体重是误填：在 Garmin Connect 删除后，容器里运行 `garmin-recovery backfill u2 --days 20` 补拉（2026-12-19）
