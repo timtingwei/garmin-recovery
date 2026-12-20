@@ -102,31 +102,31 @@ class _Runner:
         skip_existing_before: date | None,
         progress: Callable[[int, int], None] | None = None,
         range_start: date | None = None,
-        extra_days: Sequence[date] = (),
+        extra_days: Callable[[], Sequence[date]] | None = None,
     ) -> SyncResult:
         """拉取 [start, end] 的全部数据。skip_existing_before 之前已有 raw 的每日数据不重复请求。
 
         range_start：运动/体重范围拉取的起点（默认 start）。
-        extra_days：[start, end] 之外需要整天重拉的日子（不完整日子），在主循环之后处理。
+        extra_days：主循环完成后调用，返回需要整天重拉的日子（不完整日子）；
+        [start, end] 内的日子已拉过，会被排除。
         """
         started = _now()
         result = SyncResult(days_ok=0, days_failed=0)
-        extras = sorted({d for d in extra_days if not start <= d <= end}, reverse=True)
         try:
             self._fetch_meta()
             self._fetch_ranges(range_start if range_start is not None else start, end)
             days = [end - timedelta(days=i) for i in range((end - start).days + 1)]
-            total = len(days) + len(extras)
-            # 从新到旧，先拿到最有用的近期数据；然后重拉不完整的旧日子
-            plan = [(d, skip_existing_before) for d in days] + [(d, None) for d in extras]
-            for done, (day, skip) in enumerate(plan, start=1):
-                if self._fetch_day(day, skip):
-                    result.days_ok += 1
-                else:
-                    result.days_failed += 1
-                    result.failed_days.append(day)
+            total = len(days)
+            # 从新到旧，先拿到最有用的近期数据
+            for done, day in enumerate(days, start=1):
+                self._count(result, day, self._fetch_day(day, skip_existing_before))
                 if progress:
                     progress(done, total)
+            # 常规同步完成后再判断不完整日子（近期数据补全会改变 bmr 参考值）
+            if extra_days is not None:
+                extras = sorted({d for d in extra_days() if not start <= d <= end}, reverse=True)
+                for day in extras:
+                    self._count(result, day, self._fetch_day(day, None))
         except _Stop as stop:
             result.error = str(stop.args[0])
         result.failed_days.sort()
@@ -134,6 +134,14 @@ class _Runner:
             self.account_id, started, _now(), result.days_ok, result.days_failed, result.error
         )
         return result
+
+    @staticmethod
+    def _count(result: SyncResult, day: date, ok: bool) -> None:
+        if ok:
+            result.days_ok += 1
+        else:
+            result.days_failed += 1
+            result.failed_days.append(day)
 
     def _fetch_meta(self) -> None:
         self.optional("profile", "profile", "latest", self.source.fetch_profile)
@@ -214,7 +222,7 @@ def sync_account(
         today,
         skip_existing_before=None,
         range_start=range_start,
-        extra_days=incomplete_days(store, account_id, today),
+        extra_days=lambda: incomplete_days(store, account_id, today),
     )
 
 
