@@ -680,3 +680,33 @@ def test_clarify1_first_day_is_per_account(store: Store) -> None:
     sync_account(store, a, sa, TODAY, sleep=la)
     assert requested_days(sa) == RECENT
     assert min(s for s, _ in sa.calls_of("fetch_activities")) == ago(6)
+
+
+# ---------------------------------------------------------------- 回归（Codex 审查 PR #44）
+
+
+def test_regression_incomplete_days_judged_after_regular_sync(store: Store, acc: int) -> None:
+    """验收 2、4 回归（Codex 复现）：不完整日子要在常规同步 [start, today] 完成之后再判断。
+
+    [today−13, today] 14 天步数和睡眠都完整；8 天 bmr=900（含最近 3 天和 today−13），
+    其余 6 天 bmr=1800 → 同步前中位数是 900，没有日子低于 0.9×参考值。
+    同步时 Garmin 对最近 3 天返回 bmr=1800 → 常规同步后中位数变为 1800，
+    其余 bmr=900 的旧日子（含 today−13，窗口内且 ≥ first_day）都应被重拉；
+    最近 3 天每天每类只请求一次。
+    """
+    low = (0, 1, 2, 13, 12, 10, 7, 4)
+    seed(store, acc, days=range(14), overrides={n: {"stats": with_bmr(900)} for n in low})
+    assert sync.incomplete_days(store, acc, TODAY) == []  # 同步前：中位数 900
+
+    src, slp = source_and_sleep()  # daily_payload 的 bmr 是 1800
+    result = sync_account(store, acc, src, TODAY, sleep=slp)
+
+    old_low = {ago(n) for n in low} - RECENT
+    assert ago(13) in old_low
+    assert refetched_days(src) == old_low
+    assert_all_kinds_requested(src, old_low | RECENT)
+    assert_no_duplicate_daily_requests(src)
+    assert result.error is None
+    assert (result.days_ok, result.days_failed) == (3 + len(old_low), 0)
+    for d in RECENT | old_low:
+        assert stats_row(store, acc, d)[0]["bmr_kcal"] == BMR
