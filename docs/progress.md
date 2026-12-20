@@ -1,6 +1,6 @@
 # 项目进度（Lead 维护）
 
-- 更新：2026-12-19
+- 更新：2026-12-20
 - 用途：换机器、换会话、换人时的交接文档。**每台电脑开工前先读这里，再看 `gh issue list`。**
 - 分工：Issue 的 `stage:*` 标签记录"现在轮到谁"；本文件记录"全局做到哪、还剩什么"。
 - 维护时机：规格派发、PR 合并、新增待办或已知问题时，由 Lead 更新（见 docs/workflow.md）。
@@ -8,8 +8,7 @@
 ## 进行中
 | 功能 | 规格 | Issue / PR | 当前阶段 | 负责 |
 |---|---|---|---|---|
-| 消耗口径修正、缺口卡片统一、连续达成、缺口月历、HRV 进度 | specs/deficit-streak.md | #41 | stage:tests | Tester（test-writer） |
-| 同步时重拉不完整的日子 | specs/ingest-refetch.md | #43 | stage:tests | Tester（test-writer） |
+| 消耗口径修正、缺口卡片统一、连续达成、缺口月历、HRV 进度——PR B：界面与算法说明（PR A 后端已合并 #45） | specs/deficit-streak.md | #41 | stage:tests | Tester（test-writer） |
 
 ## 待办（按优先级）
 - [ ] #9 ingest：运动记录补存距离（distance_m）——补 parse、表结构迁移、测试，然后 rebuild；运动列表和详情页会用到
@@ -28,10 +27,14 @@
 | 每日缺口目标、减重进度、健康习惯分 | specs/deficit-health.md | #29 #31 | 2026-11-22 |
 | 饮食页改版、常用组合、拍照识别（ADR-009） | specs/food-photo.md | #34 #36 | 2026-11-23 |
 | 修复：网页文件不长期缓存 | — | #37 | 2026-11-23 |
+| 同步时重拉不完整的日子 | specs/ingest-refetch.md | #44 | 2026-12-20 |
+| 消耗口径修正、缺口统一、连续达成、月历、HRV 进度（PR A 后端） | specs/deficit-streak.md | #45 | 2026-12-20 |
 
 ## 已知问题 / 运维提醒
+- **GitHub Actions 因账单问题停止运行（2026-12-19 起）**：私有仓库的 CI 不启动，main 上不构建镜像，#44 #45 合并后还没部署到 NAS。修好账单后在 Actions 里重新运行 main 的最新一次 workflow，再按下面的方式更新 NAS
+- 冒烟方式：分支 `src` + `smoke_check.py` 打包，用户手动传到 NAS 的 `/share/Container/garmin-recovery/smoke*/`，在容器终端里用 PYTHONPATH 加载分支代码、GARMIN_DB_PATH 指向正式库的 sqlite 副本运行（开发机连不到 NAS 的 TCP 端口）
 - Garmin 每分钟心率只保留约 4–5 个月，同步不能中断这么久，否则历史数据无法补回
-- 家人账号 12-02 的 Garmin 体重 93.5 是误填：在 Garmin Connect 删除后，容器里运行 `garmin-recovery backfill u2 --days 20` 补拉（2026-12-19）
+- 家人账号 12-02 的一条 Garmin 体重是误填：在 Garmin Connect 删除后，容器里运行 `garmin-recovery backfill u2 --days 20` 补拉（2026-12-19）
 - 手动体重的修改/删除功能暂不做（2026-12-19 用户决定）
 - NAS 更新方式：拉镜像 → 删除 Docker 容器 → 用同一份 YAML 重建应用（Container Station 2.x，见 docs/deploy.md）
 
