@@ -115,7 +115,7 @@ export function render(state, data) {
     .filter(([k]) => state.me.settings.show_recovery || !["recovery", "hrv", "strain"].includes(k));
   return `
   <div class="page-head"><h1>趋势</h1></div>
-  <div class="toolbar"${chart === "deficit" ? " hidden" : ""}><div class="seg" role="group" aria-label="时间范围">${[7, 30, 90].map((r) => `<button data-range="${r}" aria-pressed="${range === r}">${r} 天</button>`).join("")}</div></div>
+  ${chart === "deficit" ? "" : `<div class="toolbar"><div class="seg" role="group" aria-label="时间范围">${[7, 30, 90].map((r) => `<button data-range="${r}" aria-pressed="${range === r}">${r} 天</button>`).join("")}</div></div>`}
   <div class="chips" role="group" aria-label="图表">${charts.map(([k, t]) => `<button class="chip" data-chart="${k}" aria-pressed="${chart === k}">${t}</button>`).join("")}</div>
   <div class="grid trend" style="margin-top:12px">
     <section class="card chart"><h2>${title}</h2>${body}</section>
