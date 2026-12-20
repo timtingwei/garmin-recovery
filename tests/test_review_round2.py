@@ -97,8 +97,9 @@ SCENARIOS = {
     "backfill10-backfill3-sync-sync": [
         Step("backfill", D(20), [A1, A2, A3, A4], (D(11), D(20)), days=10),
         Step("backfill", D(20), [with_hr(A2, 150), A3, A5], (D(18), D(20)), days=3),
-        Step("sync", D(20), [with_hr(A2, 160)], (D(18), D(20))),
-        Step("sync", D(21), [], (D(18), D(21))),
+        # ingest-refetch 澄清 2：库非空时 sync 的范围从 max(today−13, first_day=11-11) 开始
+        Step("sync", D(20), [with_hr(A2, 160)], (D(11), D(20))),
+        Step("sync", D(21), [], (D(11), D(21))),
     ],
     "sync-backfill10-backfill3": [
         Step("sync", D(20), [A2, A3, A4], (D(14), D(20))),
@@ -108,7 +109,7 @@ SCENARIOS = {
     "backfill3-backfill10-sync": [
         Step("backfill", D(20), [A2, A3], (D(18), D(20)), days=3),
         Step("backfill", D(20), [A1, with_hr(A3, 99)], (D(11), D(20)), days=10),
-        Step("sync", D(22), [A1, A2, A3, with_hr(A5, 155)], (D(18), D(22))),
+        Step("sync", D(22), [A1, A2, A3, with_hr(A5, 155)], (D(11), D(22))),  # 同上
     ],
 }
 
@@ -173,11 +174,14 @@ def weights(store: Store, account_id: int) -> dict[str, float]:
 def test_codex_repro_backfill10_backfill3_empty_sync(store: Store, account_id: int) -> None:
     """审查修复第 2 轮 第 1、2 条：Codex 的复现。
 
-    backfill 10 天（raw key 11-11_11-20，含 RUN、WALK）→ backfill 3 天（11-18_11-20）
-    → 运动列表为空的当天 sync（11-18_11-20）。在线 activity 为 0 行，rebuild 后也为 0 行
-    （修复前 rebuild 从 11-11_11-20 的旧 raw 里恢复出 2 行）。
+    backfill 20 天（raw key 11-01_11-20，含 RUN、WALK）→ backfill 3 天（11-18_11-20）
+    → 运动列表为空的当天 sync（11-07_11-20）。在线 activity 为 0 行，rebuild 后也为 0 行
+    （修复前 rebuild 从 11-01_11-20 的旧 raw 里恢复出 2 行）。
+
+    ingest-refetch 澄清 2 之后 sync 的范围从 max(today−13, first_day) 开始；把第一次 backfill
+    改为 20 天，保持"sync 的范围比最早那份 raw 窄、且与它重叠"这一复现条件。
     """
-    for days in (10, 3):
+    for days in (20, 3):
         src, slp = source_and_sleep()
         r = backfill_account(store, account_id, src, TODAY, days, sleep=slp)
         assert r.error is None
@@ -186,7 +190,7 @@ def test_codex_repro_backfill10_backfill3_empty_sync(store: Store, account_id: i
     src, slp = source_and_sleep(activities=[])
     r = sync_account(store, account_id, src, TODAY, sleep=slp)
     assert r.error is None
-    assert src.calls_of("fetch_activities") == [(D(18), TODAY)]
+    assert src.calls_of("fetch_activities") == [(D(7), TODAY)]
 
     assert store.query(account_id, "activity") == []
     store.rebuild(account_id)
@@ -237,17 +241,23 @@ def test_range_fetch_keeps_records_outside_range(store: Store, account_id: int) 
 
 
 def test_sync_keeps_older_activity_outside_range(store: Store, account_id: int) -> None:
-    """审查修复第 2 轮 第 1 条：backfill 10 天含 11-12 的运动，之后空列表 sync（11-18~11-20）
+    """审查修复第 2 轮 第 1 条：backfill 20 天含 11-03 的运动，之后空列表 sync（11-07~11-20）
 
-    不覆盖 11-12，这条运动在线和 rebuild 后都保留。
+    不覆盖 11-03，这条运动在线和 rebuild 后都保留。
+
+    ingest-refetch 澄清 2 之后 sync 的范围从 max(today−13, first_day) 开始，原来 11-12 的运动
+    会落在范围内；改为 backfill 20 天、运动放在 11-03，保持"运动在 sync 范围之外"。
     """
-    src, slp = source_and_sleep(activities=[A1, A2])
-    backfill_account(store, account_id, src, TODAY, 10, sleep=slp)
+    old = make_activity(1000, "2026-11-03 02:00:00", 118)  # 上海 11-03
+    src, slp = source_and_sleep(activities=[old, A2])
+    backfill_account(store, account_id, src, TODAY, 20, sleep=slp)
+    assert "1000" in acts(store, account_id)
     src, slp = source_and_sleep(activities=[])
     sync_account(store, account_id, src, TODAY, sleep=slp)
-    assert "1001" in acts(store, account_id)
+    assert src.calls_of("fetch_activities") == [(D(7), TODAY)]
+    assert "1000" in acts(store, account_id)
     store.rebuild(account_id)
-    assert "1001" in acts(store, account_id)
+    assert "1000" in acts(store, account_id)
 
 
 # ---------------------------------------------------------------- 第 1 条：按账号时区
@@ -300,15 +310,18 @@ def test_range_uses_account_timezone_for_weigh_in(store: Store) -> None:
 def test_weigh_in_missing_from_newer_range_is_deleted(store: Store, account_id: int) -> None:
     """审查修复第 2 轮 第 1、2 条：weigh_ins 同理。
 
-    backfill 10 天体重 W1(11-12)、W2(GMT 11-18 23:40 = 上海 11-19)、W3(11-20)；
+    backfill 20 天体重 W1(11-03)、W2(GMT 11-18 23:40 = 上海 11-19)、W3(11-20)；
     backfill 3 天只返回 W3 且体重改了 → W2 删除、W3 更新、W1 保留；
-    空体重 sync（11-18~11-20）→ 只剩 W1。每一步在线 == rebuild。
+    空体重 sync（11-07~11-20）→ 只剩 W1。每一步在线 == rebuild。
+
+    ingest-refetch 澄清 2 之后 sync 的范围从 max(today−13, first_day) 开始；原来 W1 在 11-12
+    会落进 sync 范围，改为 backfill 20 天、W1 放在 11-03，保持"W1 在 sync 范围之外"。
     """
-    w1 = weigh_entry("2026-11-12 00:00:00", 66000.0)
+    w1 = weigh_entry("2026-11-03 00:00:00", 66000.0)
     w2 = weigh_entry("2026-11-18 23:40:00", 65400.0)
     w3 = weigh_entry("2026-11-20 01:00:00", 65000.0)
     assert w2["calendarDate"] == "2026-11-19"
-    k1, k2, k3 = "2026-11-12T00:00:00Z", "2026-11-18T23:40:00Z", "2026-11-20T01:00:00Z"
+    k1, k2, k3 = "2026-11-03T00:00:00Z", "2026-11-18T23:40:00Z", "2026-11-20T01:00:00Z"
 
     def run(op: str, entries: list[dict[str, Any]], days: int = 0) -> None:
         slp = FakeSleep()
@@ -319,7 +332,7 @@ def test_weigh_in_missing_from_newer_range_is_deleted(store: Store, account_id: 
             r = sync_account(store, account_id, src, TODAY, sleep=slp)
         assert r.error is None
 
-    run("backfill", [w1, w2, w3], days=10)
+    run("backfill", [w1, w2, w3], days=20)
     assert weights(store, account_id) == {k1: 66.0, k2: 65.4, k3: 65.0}
     assert_matches_rebuild(store, account_id)
 
