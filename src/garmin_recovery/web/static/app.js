@@ -451,14 +451,14 @@ async function savePhotoItems() {
     flow.saving = false;
     if (e instanceof Stale) return;
     if (e instanceof AuthError) return alive() ? handle(e) : undefined;
-    foodChanged();  // 前面几样可能已经记上了
+    foodChanged(day);  // 前面几样可能已经记上了
     if (!alive()) return;
     const n = flow.items.filter((it) => it.saved).length;
     flow.err = (n ? `已记录 ${n} 样，` : "") + (FOOD_ERR[e.message] || "保存失败：" + e.message) + (n ? "，再点一次只保存剩下的" : "");
     return render();
   }
   flow.saving = false;
-  foodChanged();
+  foodChanged(day);
   if (!alive()) return;  // 保存期间已离开或重新开始拍照：不打断当前页面
   state.food.photo = null; await go("food");
 }
@@ -472,8 +472,10 @@ function finishToday() {
   if (todayMet(en, true)) { markCelebrated(user, t.day); state.streakPop = true; render(); confetti(); }
   else render();
 }
-// 饮食数据变化后：清掉受影响的缓存（饮食、今日热量环、热量和体重趋势）
-function foodChanged() {
+// 饮食数据变化后：清掉受影响的缓存（饮食、今日热量环、热量和体重趋势）。
+// intakeDay = 改了哪天的饮食记录；改的是今天时取消"今天吃完了"，需要重新确认（规格 3.2，Codex PR 47）
+function foodChanged(intakeDay = null) {
+  if (intakeDay && intakeDay === state.baseDay) clearDone();
   state.food.cache = {}; state.todayCache = {}; state.calCache = {};
   for (const k of Object.keys(state.trend.data)) if (/^(kcal|weight|eta):/.test(k)) delete state.trend.data[k];
 }
@@ -483,8 +485,9 @@ function foodErr(msg) {
   if (el) el.textContent = msg; else alert(msg);
 }
 const FOOD_ERR = { too_many_combos: "常用组合最多 30 个，请先删除一些", day_out_of_range: "只能记录最近 7 天的饮食" };
-async function foodAction(fn) {
-  try { await fn(); foodChanged(); await go("food"); }
+async function foodAction(fn, intake = true) {
+  const day = state.food.day;
+  try { await fn(); foodChanged(intake ? day : null); await go("food"); }
   catch (e) {
     if (e instanceof AuthError || e instanceof Stale) return handle(e);
     foodErr(FOOD_ERR[e.message] || e.message);  // 出错时保留页面，不整页显示"加载失败"
@@ -589,7 +592,7 @@ document.addEventListener("submit", (e) => {
     e.preventDefault();
     const kg = parseFloat($("#weightKg").value);
     if (!(kg >= 20 && kg <= 300)) { state.food.weightInfo = "请输入 20–300 之间的体重"; return render(); }
-    foodAction(async () => { await api.addWeight(kg); state.food.weightInfo = `已记录 ${kg} kg`; });
+    foodAction(async () => { await api.addWeight(kg); state.food.weightInfo = `已记录 ${kg} kg`; }, false);
   }
 });
 document.addEventListener("input", (e) => {

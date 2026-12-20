@@ -17,12 +17,15 @@ function write(key, v) {
 const sameKcal = (a, b) => Math.round(a || 0) === Math.round(b || 0);
 
 // 今天的"今天吃完了"是否有效：同一个人、同一天、点击后已吃合计没变（又记了或删了吃的 = 取消）
+// 发现合计变了就删除记录（持久取消），之后合计恢复原值也不会自动恢复确认（Codex PR 47）
 export function isDone(user, day, intake) {
   const d = read(DONE_KEY);
-  return !!d && d.user === user && d.day === day && sameKcal(d.intake, intake);
+  if (!d || d.user !== user || d.day !== day) return false;
+  if (!sameKcal(d.intake, intake)) { clearDone(); return false; }
+  return true;
 }
 export function markDone(user, day, intake) { write(DONE_KEY, { user, day, intake: Math.round(intake || 0) }); }
-export function clearDone() { write(DONE_KEY, null); }
+export function clearDone() { try { localStorage.removeItem(DONE_KEY); } catch (_) {} }
 
 const celebrated = (user) => (read(CELEBRATED_KEY) || {})[user];
 export function markCelebrated(user, day) { write(CELEBRATED_KEY, { ...(read(CELEBRATED_KEY) || {}), [user]: day }); }
