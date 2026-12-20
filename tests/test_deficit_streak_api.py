@@ -29,6 +29,7 @@ from streakworld import (
     profile,
     setup_streak_a,
     setup_streak_b,
+    srow,
     today_body,
 )
 from webworld import TZ_A, Clock, D
@@ -652,7 +653,7 @@ def test_calendar_default_month_is_account_month(w: StreakWorld) -> None:
 @pytest.mark.parametrize(
     "month",
     ["2026-13", "2026-00", "2026-1", "26-11", "abc", "2026/11", "2026-11-01", "2019-12", "2000-01",
-     "2026-12", "2027-01"],
+     "2026-12", "2027-01", "0000-01"],
 )  # fmt: skip
 def test_calendar_invalid_month_422(w: StreakWorld, month: str) -> None:
     """验收「month 格式错误 / 早于 2020-01 / 晚于本月 → 422」。"""
@@ -979,3 +980,56 @@ def test_calibration_ignores_days_without_s_prime() -> None:
     valid = calibration_world((8000, 6000, 1800), (8000, 6000, 1800))
     assert noisy == pytest.approx(base, abs=1e-9)
     assert abs(valid - base) > 0.01
+
+
+# ================================================================ Codex 审查（PR #45）回归
+
+
+def sparse_s_prime_world(extra: float) -> StreakWorld:
+    """variant_world("base", consecutive=True)：D−40 … D−1 每天摄入 2000（全部完整）。
+    D−28 … D−1 里只有 D−4、D−11、D−18、D−25 有 S'，其余 24 天步数为空（S' 为 None）；
+    extra > 0 时给这 24 天各加一条 extra kcal 的记录。"""
+    w = variant_world("base", consecutive=True)
+    keep = {4, 11, 18, 25}
+    for i in range(1, 29):
+        if i not in keep:
+            w.stats(w.a, ago(i), None, 500, 1800)
+            if extra:
+                w.ns.add_log(w.a, ago(i), "snack", f"extra-{i}", extra)
+    return w
+
+
+def test_calibration_breaks_interval_on_days_without_s_prime() -> None:
+    """Codex P2 / 澄清 7：S' 为 None 的日子在校准里视同记录不完整、断开区间。
+
+    28 天窗口里饮食全部完整，但有 S' 的只有 4 天（互不相邻）→ 最长区间 1 天 < 14 →
+    k = 1、calibration_insufficient_days；只改无 S' 日子的摄入，k 和原因都不变。"""
+    out = []
+    for extra in (0.0, 1000.0):
+        e = energy(sparse_s_prime_world(extra).alice())
+        out.append((e["calibration_k"], e["calibration_reason"]))
+    assert out[0] == (1.0, "calibration_insufficient_days")
+    assert out[1] == out[0]
+
+
+def old_logs_world(days: list[int]) -> StreakWorld:
+    """A：把消耗数据补到 D−420；只在 days（D − i）记一条 1000 kcal（P ≥ 2300，必然达标）。"""
+    w = StreakWorld()
+    w.ns.set_goal(w.a, None, 0.5)
+    w.store.upsert(w.a, [srow(ago(i), 8000, 500, 1800) for i in range(131, 421)])
+    w.logs(w.a, {i: 1000.0 for i in days})
+    return w
+
+
+def test_streak_best_ignores_runs_older_than_365_days() -> None:
+    """Codex P2 / 规格 3.2：best = 今天之前 365 天里的最长连续。
+    只在 D−400、D−399 达标，最近一年没有饮食记录 → best = 0，current = 0。"""
+    s = energy(old_logs_world([400, 399]).alice())["streak"]
+    assert s == {"current": 0, "yesterday_met": False, "best": 0}
+
+
+def test_streak_best_365_day_boundary() -> None:
+    """边界：D−367 … D−364 连续达标 4 天；today−365 计入、today−366 不计入 → best = 2
+    （D−365、D−364）。"""
+    s = energy(old_logs_world([367, 366, 365, 364]).alice())["streak"]
+    assert s == {"current": 0, "yesterday_met": False, "best": 2}
