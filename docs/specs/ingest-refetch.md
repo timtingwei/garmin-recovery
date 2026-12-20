@@ -31,6 +31,14 @@ def incomplete_days(store: Store, account_id: int, today: date) -> list[date]
 - `SyncResult.days_ok / days_failed` 把重拉的日子算进去
 - 重拉同一天走原有的"先撤销旧行再写入"路径，不产生重复行
 
+## 澄清（2026-12-20，Lead，写测试时发现）
+1. **重拉只针对"已经同步过的时间段"**：候选窗口是 [max(today − 13, first_day), today − 3]，first_day = 本账号库里最早有 `daily_stats` 行的日期。账号库为空（第一次同步，`latest_day` 为 None）时不重拉；库里有原始数据但没有任何 `daily_stats` 行（first_day 为 None）时同样不重拉，范围拉取从 start 开始
+2. **范围拉取同理**：库非空时 activities / weigh_ins 从 min(start, max(today − 13, first_day)) 开始；第一次同步仍从 start 开始（保证"新数据库行为不变"）
+3. 条件 1 的"步数为空"指 `daily_stats` 没有这一天的行，或该行 `steps` 为 None；**steps = 0 不算空**（缺失 ≠ 0）
+4. 条件 2 的参考值：[today − 13, today] 里 `steps` 和 `bmr_kcal` 都不为 None 的日子的 `bmr_kcal` 中位数（包含被判断的日子本身）；被判断的日子 `bmr_kcal` 为 None 时不按条件 2 判断
+5. 重拉失败的日子和普通日子一样计入 `days_failed` 和 `failed_days`
+6. 原有测试按新行为调整种子数据或范围断言属于规格变化，由 Tester 处理，测试原本的意图保持不变
+
 ## 验收标准
 - [ ] 最近 14 天里步数为空的日子会被重拉；有完整数据的日子不重拉
 - [ ] bmr_kcal 为参考值的 0.6 倍的日子会被重拉；0.9 倍不重拉
