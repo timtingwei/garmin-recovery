@@ -1,7 +1,8 @@
 """metrics/energy.py 纯函数的验收测试（docs/specs/nutrition-weight.md「减重分析」）。
 
-- ema(values, alpha=0.25)：trend_t = trend_{t−1} + α (w_t − trend_{t−1})；None 沿用前值；
-  第一次称重之前为 None
+- ema(values, alpha=0.25)：trend_t = trend_{t−1} + α_t (w_t − trend_{t−1})；None 沿用前值；
+  第一次称重之前为 None。weight-fix（docs/specs/weight-fix.md 第 2 节）起
+  α_t = 1 − (1 − α)^Δd，Δd = 与上一次称重相隔的天数（每天都称时 α_t = α）
 - calibration(intakes, burns, trend_kg, complete, min_days=14) -> (k, reason)：
   intakes/burns/complete 共 28 项，trend_kg 29 项（trend_kg[0] = 窗口开始前一天）
 - suggested_intake(avg_burn, k, weekly_rate_kg, sex) -> (kcal: int, floor_applied: bool)
@@ -32,8 +33,9 @@ def test_ema_first_value_and_none_carry_forward() -> None:
     assert out[0] is None and out[1] is None
     assert out[2] == pytest.approx(70.0)
     assert out[3] == pytest.approx(70.0)  # 没有称重：沿用前一天的趋势值
-    assert out[4] == pytest.approx(70.5)  # 70 + 0.25 × (72 − 70)
-    assert out[5] == pytest.approx(70.5)
+    # weight-fix：隔 2 天称重，α = 1 − 0.75² = 0.4375 → 70 + 0.4375 × (72 − 70)
+    assert out[4] == pytest.approx(70.875)
+    assert out[5] == pytest.approx(70.875)
     assert len(out) == 6
 
 

@@ -523,7 +523,11 @@ def test_trends_kcal_no_logs(world: World) -> None:
 
 def test_trends_weight_values_and_summary(world: World) -> None:
     """趋势值 = EMA（α = 0.25，包含区间之前的称重）；区间变化 = 最后趋势 − 第一个趋势；
-    每周速度 = 区间变化 / 天数 × 7。"""
+    每周速度 = 区间变化 / 天数 × 7。
+
+    weight-fix（docs/specs/weight-fix.md 第 2、4 节）改了定义：EMA 按间隔天数修正 α（ref_ema
+    已更新）；change_kg = 窗口最后一天的趋势 − 窗口内第一次称重那天的趋势；
+    weekly_rate_kg = 窗口内称重对日期的最小二乘斜率 × 7。"""
     a = world.a.id
     ns = nutrition_store(world.store)
     weights: dict[date, float] = {}
@@ -541,11 +545,18 @@ def test_trends_weight_values_and_summary(world: World) -> None:
         assert p["value"] == (pytest.approx(weights[d]) if d in weights else None)
         assert p["trend"] == pytest.approx(exp_trend[d], abs=0.006)
     w = window(D, 30)
-    change = exp_trend[w[-1]] - exp_trend[w[0]]  # type: ignore[operator]
+    weighed = [d for d in w if d in weights]
+    change = exp_trend[w[-1]] - exp_trend[weighed[0]]  # type: ignore[operator]
+    xs = [(d - weighed[0]).days for d in weighed]
+    ys = [weights[d] for d in weighed]
+    mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+    slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys, strict=True)) / sum(
+        (x - mx) ** 2 for x in xs
+    )
     s = body["summary"]
     assert s["current_trend"] == pytest.approx(exp_trend[D], abs=0.006)
     assert s["change_kg"] == pytest.approx(change, abs=0.011)
-    assert s["weekly_rate_kg"] == pytest.approx(change / 30 * 7, abs=0.011)
+    assert s["weekly_rate_kg"] == pytest.approx(slope * 7, abs=0.011)
 
 
 def test_trends_weight_no_data(world: World) -> None:
