@@ -1,4 +1,5 @@
 import { bars, css, kcal as kcalChart, line, niceRange, ticksFor, weight as weightChart } from "../charts.js";
+import { bmrGapTip, weightEtaLine } from "../progress.js";
 import { WK, hm } from "../util.js";
 
 export const CHARTS = [["recovery", "恢复"], ["hrv", "HRV"], ["rhr", "静息心率"], ["sleep", "睡眠"], ["strain", "负荷"], ["kcal", "热量缺口"], ["deficit", "缺口月历"], ["weight", "体重"], ["eta", "预计达成"], ["activity_days", "运动频次"], ["health", "健康分"]];
@@ -61,7 +62,7 @@ export function deficitCalendar(data, sel, nowMonth) {
 
 export function render(state, data) {
   const { chart, range } = state.trend;
-  let title = "", body = "", stats = [];
+  let title = "", body = "", stats = [], note = "";
   if (chart === "deficit") {
     title = "缺口月历：哪几天达到了缺口目标";
     body = data ? deficitCalendar(data, state.trend.calSel, state.trend.nowMonth) : '<div class="loading">加载中…</div>';
@@ -87,8 +88,11 @@ export function render(state, data) {
         body = kcalChart(p) + `<div class="legend" style="margin-top:8px"><span><i style="background:var(--burn)"></i>消耗（手表活动 + 公式基础代谢）</span><span><i style="background:var(--intake)"></i>摄入</span><span>浅色 = 没记全，不计入</span>${range <= 7 ? "<span>柱顶数字 = 当日缺口</span>" : ""}</div>`;
         stats = [["平均摄入", f0(s.avg_intake)], ["平均消耗", f0(s.avg_burn)], ["平均缺口", f0(s.avg_deficit)], ["理论减重", s.theoretical_kg == null ? "—" : s.theoretical_kg.toFixed(1) + " kg"], ["漏记", s.missing_days + " 天"]]; break; }
       case "weight": title = "体重（kg）：点为每次称重，线为趋势"; body = weightChart(p);
-        stats = [["当前趋势", s.current_trend == null ? "—" : s.current_trend.toFixed(1) + " kg"], ["区间变化", s.change_kg == null ? "—" : (s.change_kg > 0 ? "+" : "") + s.change_kg.toFixed(1) + " kg"], ["每周速度", s.weekly_rate_kg == null ? "—" : (s.weekly_rate_kg > 0 ? "+" : "") + s.weekly_rate_kg.toFixed(2) + " kg"]]; break;
-      case "eta": { title = "预计达成目标还需要的天数（按当天之前 30 天的平均缺口）";
+        stats = [["当前趋势", s.current_trend == null ? "—" : s.current_trend.toFixed(1) + " kg"], ["区间变化", s.change_kg == null ? "—" : (s.change_kg > 0 ? "+" : "") + s.change_kg.toFixed(1) + " kg"], ["每周速度", s.weekly_rate_kg == null ? "—" : (s.weekly_rate_kg > 0 ? "+" : "") + s.weekly_rate_kg.toFixed(2) + " kg"]];
+        if (s.span_days != null) note = `<p class="reason">每周速度按 ${s.span_days} 天内 ${p.filter((x) => x.value != null).length} 次称重计算</p>`;
+        break;
+      case "eta": { title = "预计达成目标还需要的天数（按当天之前 30 天的加权平均缺口，越近的日子占比越大）";
+        note = weightEtaLine(data.progress) + bmrGapTip(data.progress);
         const vals = p.map((x) => x.value).filter((v) => v != null);
         if (!vals.length) { body = '<p class="reason">还没有预计天数：需要设置目标体重、有称重，并且记录满 7 天</p>'; break; }
         const [lo, hi] = niceRange(vals);
@@ -119,6 +123,6 @@ export function render(state, data) {
   <div class="chips" role="group" aria-label="图表">${charts.map(([k, t]) => `<button class="chip" data-chart="${k}" aria-pressed="${chart === k}">${t}</button>`).join("")}</div>
   <div class="grid trend" style="margin-top:12px">
     <section class="card chart"><h2>${title}</h2>${body}</section>
-    ${stats.length ? `<section class="card"><h2>${range} 天汇总</h2><div class="stats">${stats.map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("")}</div></section>` : ""}
+    ${stats.length ? `<section class="card"><h2>${range} 天汇总</h2><div class="stats">${stats.map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("")}</div>${note}</section>` : note ? `<section class="card">${note}</section>` : ""}
   </div>`;
 }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import calendar as _calendar
+import math
 import statistics
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -23,6 +24,7 @@ from garmin_recovery.metrics.energy import (
     streak,
     target_deficit,
     walk_equivalent,
+    weekly_rate,
 )
 from garmin_recovery.nutrition.store import MEALS, NutritionStore
 from garmin_recovery.storage.db import Store
@@ -30,6 +32,10 @@ from garmin_recovery.storage.db import Store
 BURN_DAYS = 14
 CAL_DAYS = 28
 ETA_DAYS = 30  # 预计天数用"今天之前 30 天"的平均缺口
+ETA_HALF_LIFE_DAYS = 7  # 加权平均缺口的半衰期（weight-fix 6.1）
+WEIGHT_RATE_DAYS = 28  # 按称重速度的预计：最近 28 天（含今天）
+BMR_GAP_DAYS = 14  # 基础代谢口径差异：今天之前 14 天
+KCAL_PER_G = 7.7  # 7700 kcal/kg
 HISTORY_DAYS = 30
 BEST_DAYS = 365  # 历史最长连续只看今天之前 365 天
 NEAR_RATIO = 0.7  # 月历"接近达标"：预计缺口 ≥ 0.7 × D
@@ -64,6 +70,9 @@ class EnergyDay:
     bmr_kcal: int | None = None
     bmr_source: str = "garmin"
     streak: dict[str, Any] | None = None
+    # weight-fix 6.2：每日反馈（只对今天计算）
+    fat_g_today: int | None = None
+    eta_gain_days: float | None = None
 
 
 @dataclass(frozen=True)
@@ -84,23 +93,79 @@ def _parse(ts: str) -> datetime:
     return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(UTC)
 
 
+SUSPECT_KG = 2.0  # 可疑称重：与前一天趋势相差 ≥ 2.0 kg（weight-fix 3）
+
+
+def _weigh_ins(store: Store, account_id: int) -> tuple[list[dict[str, Any]], dict[date, int]]:
+    """所有称重（Garmin + 手动，按时间升序）和每天（账号本地日期）被选用的那条的下标。
+
+    每天选本地时间最早的一次；同一时刻 Garmin 和手动都有时以手动为准。"""
+    zone = _tz(store, account_id)
+    rows: list[dict[str, Any]] = [
+        {"id": None, "source": "garmin", "prio": 1, **r}
+        for r in store.query(account_id, "weigh_in")
+    ]
+    rows += [
+        {"source": "manual", "prio": 0, **r}
+        for r in NutritionStore(store).manual_weights(account_id)
+    ]
+    rows = [r for r in rows if r["weight_kg"] is not None]
+    for r in rows:
+        r["t"] = _parse(r["ts_utc"])
+        r["day"] = r["t"].astimezone(zone).date()
+    rows.sort(key=lambda r: (r["t"], r["prio"]))
+    used: dict[date, int] = {}
+    for k, r in enumerate(rows):
+        used.setdefault(r["day"], k)
+    return rows, used
+
+
 def daily_weights(store: Store, account_id: int) -> dict[date, float]:
     """每天（账号本地日期）本地时间最早的一次称重；同一时刻 Garmin 和手动都有时以手动为准。"""
-    zone = _tz(store, account_id)
-    best: dict[date, tuple[datetime, int, float]] = {}  # (时间, 优先级 0=手动 1=Garmin, 体重)
-    entries = [(r["ts_utc"], 1, r["weight_kg"]) for r in store.query(account_id, "weigh_in")]
-    entries += [
-        (r["ts_utc"], 0, r["weight_kg"]) for r in NutritionStore(store).manual_weights(account_id)
-    ]
-    for ts, prio, kg in entries:
-        if kg is None:
+    rows, used = _weigh_ins(store, account_id)
+    return {d: float(rows[k]["weight_kg"]) for d, k in used.items()}
+
+
+def _trend_by_day(weights: dict[date, float], end: date) -> dict[date, float | None]:
+    if not weights:
+        return {}
+    first = min(weights)
+    days = [first + timedelta(days=i) for i in range((max(end, first) - first).days + 1)]
+    return dict(zip(days, ema([weights.get(d) for d in days]), strict=True))
+
+
+def weight_entries(store: Store, account_id: int, start: date, end: date) -> list[dict[str, Any]]:
+    """[start, end]（账号本地日期）内的所有称重，时间倒序（docs/specs/weight-fix.md 1、3）。
+
+    used：是否当天被选用；suspect：被选用的称重与前一天趋势相差 ≥ 2.0 kg（第一次称重不判断）。"""
+    rows, used = _weigh_ins(store, account_id)
+    weights = {d: float(rows[k]["weight_kg"]) for d, k in used.items()}
+    trend = _trend_by_day(weights, end)
+    chosen = set(used.values())
+    out = []
+    for k, r in enumerate(rows):
+        if not start <= r["day"] <= end:
             continue
-        t = _parse(ts)
-        d = t.astimezone(zone).date()
-        cand = (t, prio, kg)
-        if d not in best or cand[:2] < best[d][:2]:
-            best[d] = cand
-    return {d: v[2] for d, v in best.items()}
+        prev = trend.get(r["day"] - timedelta(days=1))
+        is_used = k in chosen
+        out.append(
+            {
+                "id": r["id"],
+                "source": r["source"],
+                "ts_utc": r["ts_utc"],
+                "weight_kg": r["weight_kg"],
+                "body_fat_pct": r.get("body_fat_pct"),
+                "used": is_used,
+                "trend_diff_kg": (
+                    None if not is_used or prev is None else round(r["weight_kg"] - prev, 2)
+                ),
+                "suspect": is_used
+                and prev is not None
+                and abs(r["weight_kg"] - prev) >= SUSPECT_KG - 1e-9,
+            }
+        )
+    out.sort(key=lambda x: (_parse(x["ts_utc"]), x["source"] == "manual"), reverse=True)
+    return out
 
 
 def weight_series(store: Store, account_id: int, start: date, end: date) -> list[WeightPoint]:
@@ -167,6 +232,7 @@ class _Energy:
         self.birth_year = p.get("birth_year")
         self.height_cm = p.get("height_cm")
         self.goal = self.ns.get_goal(account_id)
+        self.daily_weights = daily_weights(store, account_id)
         self.weights = weight_series(store, account_id, lo, end)
         self.trend = {wp.day: wp.trend_kg for wp in self.weights}
 
@@ -312,22 +378,70 @@ class _Energy:
             return None
         return float(self.calibration_for(day)[0] * burn - intake)
 
+    def weighted_deficit(self, today: date) -> tuple[float | None, int]:
+        """加权平均缺口 A 和计入天数（docs/specs/weight-fix.md 6.1）。
+
+        窗口：今天之前 30 天里记录完整且有消耗数据的日子，缺口(d) = k × S' − 摄入
+        权重：w(d) = 0.5 ^ (age / 7)，age = today − d（昨天 age = 1）
+        A = Σ w(d) × 缺口(d) ÷ Σ w(d)；没有计入的日子 → None
+        """
+        pairs = [
+            (0.5 ** ((today - d).days / ETA_HALF_LIFE_DAYS), v)
+            for d in self._past(today, ETA_DAYS)
+            if (v := self.day_deficit(d)) is not None
+        ]
+        if not pairs:
+            return None, 0
+        return sum(w * v for w, v in pairs) / sum(w for w, _ in pairs), len(pairs)
+
+    def latest_weight(self, today: date) -> float | None:
+        """最近一次被选用的称重（今天及以前）。"""
+        days = [d for d in self.daily_weights if d <= today]
+        return self.daily_weights[max(days)] if days else None
+
+    def weight_rate(self, today: date) -> float | None:
+        """最近 28 天（含今天）被选用称重的回归每周速度（规则同 weight_trend）。"""
+        return _rate_in(self.daily_weights, today - timedelta(days=WEIGHT_RATE_DAYS - 1), today)
+
+    def bmr_gap_pct(self, today: date) -> int | None:
+        """今天之前 14 天里公式值 F 和 Garmin 参考值 b_ref 都有的日子，
+        平均 (F − b_ref) ÷ b_ref × 100，四舍五入取整（weight-fix 5）。"""
+        gaps = []
+        for d in self._past(today, BMR_GAP_DAYS):
+            f, source = self.bmr(d)
+            ref = self.b_ref(d)
+            if source == "formula" and f is not None and ref is not None and ref > 0:
+                gaps.append((f - ref) / ref * 100)
+        return round(sum(gaps) / len(gaps)) if gaps else None
+
     def eta(self, today: date) -> dict[str, Any]:
-        """以 today 为"今天"的预计达成天数（平均缺口不含今天）。"""
+        """以 today 为"今天"的预计达成天数（加权平均缺口，不含今天），以及按称重速度的参照。
+
+        weight_eta_days = ceil((latest_kg − 目标) ÷ (−weight_rate_kg / 7))，
+        仅在速度 < 0、有目标且 latest_kg > 目标时计算。"""
         target = self.goal.get("target_kg")
         trend = self.trend.get(today)
-        defs = [v for d in self._past(today, ETA_DAYS) if (v := self.day_deficit(d)) is not None]
-        avg = sum(defs) / len(defs) if defs else None
-        days, reason = eta_days(trend, target, avg, len(defs))
+        avg, n = self.weighted_deficit(today)
+        days, reason = eta_days(trend, target, avg, n)
+        latest = self.latest_weight(today)
+        rate = self.weight_rate(today)
+        weight_eta = None
+        if rate is not None and rate < 0 and target is not None and latest is not None:
+            if latest > target:
+                weight_eta = math.ceil(round((latest - target) / (-rate / 7), 9))
         return {
             "target_kg": target,
             "trend_kg": trend,
             "remaining_kg": None if trend is None or target is None else trend - target,
             "avg_deficit": avg,
-            "complete_days": len(defs),
+            "complete_days": n,
             "days": days,
             "eta": _eta_date(today, days),
             "reason": reason,
+            "latest_kg": latest,
+            "weight_rate_kg": None if rate is None else round(rate, 3),
+            "weight_eta_days": weight_eta,
+            "bmr_gap_pct": self.bmr_gap_pct(today),
         }
 
     # ------------------------------------------------------------ 某一天（1.2、1.3、2.1）
@@ -377,7 +491,17 @@ class _Energy:
             bmr_kcal=None if bmr is None else round(bmr),
             bmr_source=source,
             streak=self.streak_info(d),
+            **self.feedback(deficit if is_today else None, d),
         )
+
+    def feedback(self, deficit: float | None, today: date) -> dict[str, Any]:
+        """每日反馈（weight-fix 6.2）：fat_g_today = round(缺口 ÷ 7.7)，
+        eta_gain_days = round(缺口 ÷ A, 1)，A 为加权平均缺口。缺口为 None 或 ≤ 0 → 都为 None。"""
+        if deficit is None or deficit <= 0:
+            return {"fat_g_today": None, "eta_gain_days": None}
+        avg, _ = self.weighted_deficit(today)
+        gain = None if avg is None or avg <= 0 else round(deficit / avg, 1)
+        return {"fat_g_today": round(deficit / KCAL_PER_G), "eta_gain_days": gain}
 
     # ------------------------------------------------------------ 月历（2.2）
     def calendar_day(self, d: date, today: date) -> dict[str, Any]:
@@ -419,6 +543,8 @@ def energy_day(store: Store, account_id: int, day: date, *, today: date | None =
     streak 以 day 为"今天"（从第一条饮食记录算起）。"""
     first = _first_log_day(store, account_id, day)
     start = day if first is None else min(first, day)
+    if day == today:  # 每日反馈要用今天之前 30 天的加权平均缺口
+        start = min(start, day - timedelta(days=ETA_DAYS))
     return _Energy(store, account_id, start, day).day(day, today)
 
 
@@ -476,14 +602,19 @@ def weight_progress(store: Store, account_id: int, today: date) -> dict[str, Any
 
 
 def eta_trend(store: Store, account_id: int, start: date, end: date) -> dict[str, Any]:
-    """[start, end] 每天的预计达成天数。"""
+    """[start, end] 每天的预计达成天数；progress = end 那天按称重速度的参照和基础代谢口径差异
+    （weight-fix 5，趋势页"预计达成"用）。"""
     data = _Energy(store, account_id, start - timedelta(days=ETA_DAYS), end)
     points = []
     d = start
     while d <= end:
         points.append({"day": d.isoformat(), "value": data.eta(d)["days"]})
         d += timedelta(days=1)
-    return {"points": points}
+    last = data.eta(end)
+    progress = {
+        k: last[k] for k in ("latest_kg", "weight_rate_kg", "weight_eta_days", "bmr_gap_pct")
+    }
+    return {"points": points, "progress": progress}
 
 
 def _avg(xs: list[float]) -> float | None:
@@ -527,13 +658,26 @@ def kcal_trend(
     return {"points": points, "summary": summary}
 
 
+def _rate_in(weights: dict[date, float], start: date, end: date) -> float | None:
+    """[start, end] 内被选用称重的回归每周速度（见 metrics.energy.weekly_rate）。"""
+    pts = [((d - start).days, kg) for d, kg in sorted(weights.items()) if start <= d <= end]
+    return weekly_rate(pts)
+
+
 def weight_trend(store: Store, account_id: int, start: date, end: date) -> dict[str, Any]:
+    """体重页：每天称重与趋势；summary 见 docs/specs/weight-fix.md 第 4 节。
+
+    change_kg      = 窗口最后一天的趋势 − 窗口内第一次称重那天的趋势
+    weekly_rate_kg = 窗口内被选用称重对日期的最小二乘斜率 × 7（少于 2 次或相隔 < 4 天为 None）
+    """
     pts = weight_series(store, account_id, start, end)
-    days = len(pts)
-    trends = [p.trend_kg for p in pts]
-    first = next((t for t in trends if t is not None), None)
-    last = trends[-1] if trends else None
+    weights = daily_weights(store, account_id)
+    weighed = sorted(d for d in weights if start <= d <= end)
+    trend = {p.day: p.trend_kg for p in pts}
+    last = pts[-1].trend_kg if pts else None
+    first = trend.get(weighed[0]) if weighed else None
     change = None if first is None or last is None else round(last - first, 3)
+    rate = _rate_in(weights, start, end)
     return {
         "points": [
             {"day": p.day.isoformat(), "value": p.weight_kg, "trend": p.trend_kg} for p in pts
@@ -541,6 +685,8 @@ def weight_trend(store: Store, account_id: int, start: date, end: date) -> dict[
         "summary": {
             "current_trend": None if last is None else round(last, 3),
             "change_kg": change,
-            "weekly_rate_kg": None if change is None else round(change / days * 7, 3),
+            "weekly_rate_kg": None if rate is None else round(rate, 3),
+            "span_days": (weighed[-1] - weighed[0]).days if weighed else None,
+            "latest_kg": weights[weighed[-1]] if weighed else None,
         },
     }

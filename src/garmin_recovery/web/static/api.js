@@ -56,6 +56,9 @@ export const api = {
   logCombo: (id, day, meal) => req("POST", `/api/food/combos/${id}/log`, { day, meal }),
   deleteCombo: (id) => req("DELETE", `/api/food/combos/${id}`),
   addWeight: (weight_kg) => req("POST", "/api/weight", { weight_kg }),
+  weights: (days) => req("GET", `/api/weight?days=${days}`),
+  patchWeight: (id, body) => req("PATCH", `/api/weight/${id}`, body),
+  deleteWeight: (id) => req("DELETE", `/api/weight/${id}`),
   goal: () => req("GET", "/api/goal"),
   setGoal: (body) => req("PUT", "/api/goal", body),
 };
