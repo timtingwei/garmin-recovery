@@ -8,7 +8,7 @@
 ## 进行中
 | 功能 | 规格 | Issue / PR | 当前阶段 | 负责 |
 |---|---|---|---|---|
-| （无） | | | | |
+| 体重趋势、每周速度、预计达成修正与手动体重管理 | specs/weight-fix.md | — | 规格已审核，待派发 | Lead |
 
 ## 待办（按优先级）
 - [ ] #9 ingest：运动记录补存距离（distance_m）——补 parse、表结构迁移、测试，然后 rebuild；运动列表和详情页会用到
@@ -37,7 +37,8 @@
 - 冒烟方式：分支 `src` + `smoke_check.py` 打包，用户手动传到 NAS 的 `/share/Container/garmin-recovery/smoke*/`，在容器终端里用 PYTHONPATH 加载分支代码、GARMIN_DB_PATH 指向正式库的 sqlite 副本运行（开发机连不到 NAS 的 TCP 端口）
 - Garmin 每分钟心率只保留约 4–5 个月，同步不能中断这么久，否则历史数据无法补回
 - 家人账号 12-02 的一条 Garmin 体重是误填：在 Garmin Connect 删除后，容器里运行 `garmin-recovery backfill u2 --days 20` 补拉（2026-12-19）
-- 手动体重的修改/删除功能暂不做（2026-12-19 用户决定）
+- 手动体重的修改/删除：2026-12-19 决定暂不做，2026-12-21 用户改为要做（并入 specs/weight-fix.md）
+- 复查项：家人账号连续完整记录满 4 周后，用 `scripts/weight_check.py` 复查校准上限和基础代谢口径（weight-fix 开放问题 3、4；Garmin Connect 个人资料体重待用户核对）
 - NAS 更新方式：拉镜像 → 删除 Docker 容器 → 用同一份 YAML 重建应用（Container Station 2.x，见 docs/deploy.md）
 
 ## 下一步要决定的事
