@@ -1,0 +1,37 @@
+# project-template 文件清单：同步时每个文件怎么处理（/sync-template 读取）
+# 格式：<类别> <路径>，路径支持 * 和 **；按顺序匹配，先匹配到的为准
+#
+# 类别：
+#   project        项目自有：同步时从不改动
+#   owned          模板自有：项目不改，同步时直接用模板版本覆盖；项目要补充的写进对应的 *.local.md
+#   blocks         混合文件：只替换 <!-- template:begin 名字 --> … <!-- template:end 名字 -->（.gitignore 用 # >>> template 名字 / # <<< template 名字）之间的内容，其余归项目
+#   union          JSON 权限合并：permissions.allow / deny 取并集；只删除模板旧版本里有、新版本里删掉的条目；hooks 里命令含 agenthub-hook 的条目按模板替换，其他 hooks 归项目
+#   seed           只在接入时拷一次骨架（/bootstrap 填写），之后归项目，同步时不改
+#   template-only  只属于模板仓库本身，不拷进项目，同步时忽略
+
+project        **/*.local.md
+project        .template-version
+
+template-only  README.md
+template-only  CHANGELOG.md
+
+owned          .template/manifest
+owned          .template/README.project.md
+owned          .claude/commands/*.md
+owned          .claude/agents/*.md
+owned          .githooks/*
+owned          scripts/setup-labels.sh
+owned          scripts/preview.sh
+owned          docs/workflow.md
+owned          docs/roles/*.md
+owned          docs/specs/_template.md
+owned          docs/decisions/000-template.md
+owned          docs/deploy/dev-machine-migration.md
+
+blocks         AGENTS.md
+blocks         .gitignore
+union          .claude/settings.json
+
+seed           docs/architecture.md
+seed           docs/progress.md
+seed           docs/decisions/.gitkeep

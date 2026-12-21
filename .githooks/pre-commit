@@ -1,0 +1,34 @@
+#!/bin/sh
+# 目录归属：一次提交不能同时改源码目录和测试目录。
+# 实现提交只改源码目录，测试提交只改测试目录（见 docs/workflow.md"角色"）。
+# 目录从 AGENTS.md"目录"一节读取：- 源码目录：`src/`  - 测试目录：`tests/`
+# 启用方式同 pre-push：git config core.hooksPath .githooks
+# 确有必要时（例如重命名模块，人已同意）：ALLOW_MIXED_COMMIT=1 git commit ...
+
+[ "${ALLOW_MIXED_COMMIT:-0}" = "1" ] && exit 0
+
+root="$(git rev-parse --show-toplevel)"
+dir_of() {
+  sed -n "s/^- $1：\`\\([^\`]*\\)\`.*/\\1/p" "$root/AGENTS.md" 2>/dev/null | head -1
+}
+SRC_DIR="$(dir_of 源码目录)"
+TEST_DIR="$(dir_of 测试目录)"
+case "$SRC_DIR$TEST_DIR" in
+  *TODO*|"") echo "⚠ pre-commit：AGENTS.md 的\"目录\"一节还没填写，跳过目录归属检查" >&2; exit 0 ;;
+esac
+case "$SRC_DIR" in */) ;; *) SRC_DIR="$SRC_DIR/" ;; esac
+case "$TEST_DIR" in */) ;; *) TEST_DIR="$TEST_DIR/" ;; esac
+
+files="$(git diff --cached --name-only --diff-filter=ACMRD)"
+has_src=0; has_tests=0
+echo "$files" | grep -q "^$SRC_DIR" && has_src=1
+echo "$files" | grep -q "^$TEST_DIR" && has_tests=1
+
+if [ "$has_src" = 1 ] && [ "$has_tests" = 1 ]; then
+  echo "✗ 这次提交同时改了 $SRC_DIR 和 $TEST_DIR。请分成实现提交和测试提交（见 docs/workflow.md 目录归属）。" >&2
+  echo "  $SRC_DIR：  $(echo "$files" | grep "^$SRC_DIR" | head -3 | tr '\n' ' ')" >&2
+  echo "  $TEST_DIR：$(echo "$files" | grep "^$TEST_DIR" | head -3 | tr '\n' ' ')" >&2
+  echo "  如确有必要且人已同意：ALLOW_MIXED_COMMIT=1 git commit ..." >&2
+  exit 1
+fi
+exit 0

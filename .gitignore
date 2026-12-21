@@ -1,20 +1,38 @@
-# secrets
+# >>> template base
+# 这一段由模板维护（/sync-template 整段替换），本项目的忽略项写在段落外面
+
+# 密钥和凭据——永远不提交
 .env
 .env.*
+!.env.example
 *.token
-.garminconnect*
-.garth/
+*.pem
+*.key
+credentials*.json
 
-# personal health data — never commit
+# 真实 / 敏感数据——永远不提交
 data/
 *.db
 *.sqlite
-*.fit
 exports/
 
-# claude local settings
+# Claude 本机设置
 .claude/settings.local.json
 
+# 系统 / 编辑器
+.DS_Store
+.vscode/
+.idea/
+
+# <<< template base
+
+# 技术栈相关的忽略项（构建产物、依赖目录、缓存）在 /bootstrap 时补充
+
+# secrets
+.garminconnect*
+.garth/
+# personal health data — never commit
+*.fit
 # python
 __pycache__/
 *.pyc
@@ -25,8 +43,3 @@ __pycache__/
 dist/
 build/
 *.egg-info/
-
-# os / editor
-.DS_Store
-.vscode/
-.idea/
