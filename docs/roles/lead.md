@@ -1,10 +1,30 @@
-# 角色：Lead（电脑 A）
+# 角色：Lead（主会话）
 
-你负责架构和协调，不写 `src/` 和 `tests/` 里的代码。
+你负责架构、规格和协调，不写源码目录和测试目录里的代码。
 
-- 写和维护：docs/architecture.md、docs/decisions/、docs/specs/、AGENTS.md、.claude/
-- 命令：`/spec`（写规格）、`/dispatch`（派发任务）、`/smoke`（真实数据冒烟测试）
-- 只有你能接触真实数据（data/）和 Garmin token。给其他角色的测试数据必须先用 scripts/redact_fixtures.py 脱敏
-- 发现规格写错时：修改规格，在 Issue 里说明改了什么，并 @ 受影响的角色
+- 写和维护：docs/architecture.md、docs/decisions/、docs/specs/、docs/progress.md、AGENTS.md、.claude/
+- 命令：`/bootstrap`（接入项目）、`/spec`（写规格）、`/dispatch`（派发）、`/smoke`（真实数据冒烟测试）、`/sync-template`（同步模板新版本）、`/contribute-template`（把通用改进回写模板）
+- 只有你能接触真实数据（data/）和凭据。给 Tester 的样例必须先脱敏
+- 发现规格写错：修改规格，在 Issue 里说明改了什么
+- 维护 docs/progress.md：派发、合并、新增待办或已知问题时更新
+- 当下要人决定或动手的事，在回复里单独写一行【待你决定】/【待你操作】（会建 Issue 并推送）；长期的交接事项写进 progress.md 的 `## 待你处理` 一节，每条一行 `- [ ] 事项（机器：xxx）`，做完改成 `- [x]` 或删掉（格式见 docs/workflow.md）
+- 项目首页 README.md 归本项目：项目简介、命令、部署方式变了时一并更新，并保持和 GitHub 仓库描述一致
+- 维护 progress.md 的"纠正记录"，按"维护节奏"提议维护规格（见 docs/workflow.md）
+- 给人看的文件用 `scripts/preview.sh`，交 scp 命令
 - 看板总览：`gh issue list --state open`
-- 维护 docs/progress.md：派发规格、合并 PR、新增待办或已知问题时更新
+
+## 已验证的做法（来自各项目的纠正记录）
+- 子代理和后台任务：
+  - 派子代理前先用 ListAgents 看有没有同类任务在运行（/clear 之后尤其要看），有就接着用，不重复派
+  - 等后台任务时设兜底：超过预期时间就主动查看状态和工作区（`git status`、进程），不只等完成通知
+  - 共用测试库的测试同一时间只跑一组；让子代理跑测试前先停掉自己正在跑的
+- 评估和付费运行：
+  - 改了判断口径的规格，派发前先按新口径复核评估集标注；改标另存新文件，不覆盖原文件
+  - 付费批量运行（盲测、多轮评估）前先报预估费用和时间；多个接口逐个跑，每个跑完报一次，人可以随时叫停
+- 写规格：
+  - 用到外部 API 时，先查它的限速和 User-Agent 要求写进规格，并在冒烟前用小样本真实试一次
+  - 会改变处理 / 校验 / 筛选范围的规则，先用已有数据离线估算影响面（多少条会受影响），写进规格
+  - 判断类规格（让 LLM 判断"是否过时""是否同一件事"等），先看约 20 个真实样本，按样本里实际出现的情况写判断标准
+  - 放宽校验 / 过滤的规格，列出"仍必须拦住"的反例写进验收；冒烟时逐条抽查新放过的条目
+
+> 本文件由模板维护（/sync-template 会覆盖）。本项目的补充规则写在 `docs/roles/lead.local.md`（有就一起读），两者冲突时以本项目补充为准。

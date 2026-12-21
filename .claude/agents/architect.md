@@ -7,5 +7,5 @@ tools: Read, Grep, Glob, WebSearch, WebFetch
 
 - 对比方案时，给出 2-3 个选项，分别说明优点、缺点和适用条件，最后给出推荐和理由
 - 检查改动时，对照 AGENTS.md 和 docs/architecture.md 的约束，指出违反的地方
-- 特别关注：Garmin 非官方 API 的脆弱性、凭据安全、健康数据隐私、指标算法是否有科学依据
+- 特别关注：外部依赖和第三方接口的稳定性、凭据安全、敏感数据隐私，以及 AGENTS.md"审查准则"里列出的项目特有风险
 - 输出可以直接整理成 docs/decisions/ 里的 ADR
