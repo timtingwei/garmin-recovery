@@ -15,6 +15,10 @@
 docs/specs/deficit-streak.md 取代了"建议摄入"、"预计全天消耗"、"吃回比例"的公式（2026-12-19）：
 标注「deficit-streak 重写」的用例按新规格 1.2 / 1.3 重新计算期望值（规格 1.5 要求 Tester 重写）；
 projected_burn 的纯函数用例按新签名移到 tests/test_deficit_streak_metrics.py。
+
+docs/specs/weight-fix.md 6.1 把预计天数的"30 天等权平均缺口"改为半衰期 7 天的加权平均
+（2026-12-21）：标注「weight-fix 重写」的用例改用 deficitworld.ref_avg / ref_days（加权）的期望值，
+原测试意图（窗口、排除项、比昨天的方向等）不变。
 """
 
 from __future__ import annotations
@@ -51,6 +55,7 @@ from deficitworld import (
     flat_weights,
     linear_burn_world,
     log_intakes,
+    ref_avg,
     ref_days,
     setup_progress,
     stats,
@@ -610,18 +615,22 @@ def test_weight_progress_basic(dw: DeficitWorld) -> None:
     """剩余 4.7 kg，平均缺口 500（10 个完整日），天数 = ceil(4.7 × 7700 ÷ 500) = 73。
 
     不计入：今天（摄入 100）、没有消耗数据的 D−10（摄入 0）、标记没记全的 D−12。
+    weight-fix 重写：平均缺口改为加权平均 A ≈ 489.37 → 天数 74。
     """
+    avg = ref_avg(PROGRESS_INTAKES, 0)
+    days = ref_days(PROGRESS_INTAKES, 0)
+    assert avg is not None and days is not None
     setup_progress(dw)
     wp = progress(dw)
     assert set(wp) >= PROGRESS_KEYS
     assert wp["target_kg"] == pytest.approx(TARGET)
     assert wp["trend_kg"] == pytest.approx(TREND)
     assert wp["remaining_kg"] == pytest.approx(TREND - TARGET)
-    assert wp["avg_deficit"] == pytest.approx(500)
+    assert wp["avg_deficit"] == pytest.approx(avg)
     assert wp["complete_days"] == 10
-    assert wp["days"] == 73
+    assert wp["days"] == days == math.ceil(4.7 * 7700 / avg)
     assert wp["reason"] is None
-    assert str(wp["eta"]) == (D + timedelta(days=73)).isoformat()
+    assert str(wp["eta"]) == (D + timedelta(days=days)).isoformat()
 
 
 def test_weight_progress_excludes_today(dw: DeficitWorld) -> None:
@@ -632,18 +641,22 @@ def test_weight_progress_excludes_today(dw: DeficitWorld) -> None:
     after = progress(dw)
     assert after["avg_deficit"] == pytest.approx(before["avg_deficit"])
     assert after["complete_days"] == before["complete_days"] == 10
-    assert after["days"] == before["days"] == 73
+    assert after["days"] == before["days"] == ref_days(PROGRESS_INTAKES, 0)  # weight-fix 重写
 
 
 def test_weight_progress_window_30_days(dw: DeficitWorld) -> None:
-    """窗口是今天之前 30 天（D−30 … D−1）：D−30 计入，D−31 不计入。"""
+    """窗口是今天之前 30 天（D−30 … D−1）：D−30 计入，D−31 不计入。
+    weight-fix 重写：期望值按加权平均（ref_avg）。"""
     intakes = {**PROGRESS_INTAKES, 30: 1500.0}
     setup_progress(dw, intakes)
     log_intakes(dw.ns, dw.a, {31: 0.0, 45: 0.0})
     wp = progress(dw)
     assert wp["complete_days"] == 11
-    assert wp["avg_deficit"] == pytest.approx(6000 / 11)
-    assert wp["days"] == ref_days(intakes, 0) == math.ceil(4.7 * 7700 / (6000 / 11))
+    avg = ref_avg(intakes, 0)
+    assert avg is not None
+    assert avg != pytest.approx(ref_avg(PROGRESS_INTAKES, 0))  # D−30 确实影响结果
+    assert wp["avg_deficit"] == pytest.approx(avg)
+    assert wp["days"] == ref_days(intakes, 0) == math.ceil(4.7 * 7700 / avg)
 
 
 def test_weight_progress_burn_uses_full_day_not_suggestion(dw: DeficitWorld) -> None:
@@ -653,7 +666,8 @@ def test_weight_progress_burn_uses_full_day_not_suggestion(dw: DeficitWorld) -> 
     # （bmr 仍等于 b_ref，避免依赖"退回 Garmin 基础代谢时用哪一个值"）
     dw.store.upsert(dw.a, [stats(ago(2), 3100, active=1200)])
     wp = progress(dw)
-    assert wp["avg_deficit"] == pytest.approx(5600 / 10)
+    # weight-fix 重写：D−2 缺口 1000 相当于消耗 2500、摄入 1500，按加权平均
+    assert wp["avg_deficit"] == pytest.approx(ref_avg({**PROGRESS_INTAKES, 2: 1500.0}, 0))
 
 
 @pytest.mark.parametrize(("n", "reason"), [(6, "insufficient_days"), (7, None)])
@@ -732,23 +746,27 @@ def test_weight_progress_delta_zero(dw: DeficitWorld) -> None:
 
 
 def test_weight_progress_delta_positive(dw: DeficitWorld) -> None:
-    """昨天有一个大缺口的完整日：今天天数减少 → 比昨天为正（↓）。"""
+    """昨天有一个大缺口的完整日：今天天数减少 → 比昨天为正（↓）。
+    weight-fix 重写：加权平均下昨天 74、今天 55。"""
     intakes = {**PROGRESS_INTAKES, 1: 1000.0}
     setup_progress(dw, intakes)
     wp = progress(dw)
-    assert ref_days(intakes, 1) == 73
-    assert wp["days"] == ref_days(intakes, 0) == 62
-    assert wp["delta_vs_yesterday"] == 73 - 62
+    before, now = ref_days(intakes, 1), ref_days(intakes, 0)
+    assert before is not None and now is not None and before > now
+    assert wp["days"] == now
+    assert wp["delta_vs_yesterday"] == before - now > 0
 
 
 def test_weight_progress_delta_negative(dw: DeficitWorld) -> None:
-    """D−31 的大缺口只在昨天的窗口里：今天天数增加 → 比昨天为负（↑）。"""
+    """D−31 的大缺口只在昨天的窗口里：今天天数增加 → 比昨天为负（↑）。
+    weight-fix 重写：加权平均下昨天 71、今天 74。"""
     intakes = {**PROGRESS_INTAKES, 31: 0.0}
     setup_progress(dw, intakes)
     wp = progress(dw)
-    assert wp["days"] == 73
-    assert ref_days(intakes, 1) == 54
-    assert wp["delta_vs_yesterday"] == 54 - 73
+    before, now = ref_days(intakes, 1), ref_days(intakes, 0)
+    assert before is not None and now is not None and before < now
+    assert wp["days"] == now == ref_days(PROGRESS_INTAKES, 0)
+    assert wp["delta_vs_yesterday"] == before - now < 0
 
 
 def test_weight_progress_delta_none_when_yesterday_none(dw: DeficitWorld) -> None:
@@ -789,15 +807,17 @@ def test_weight_progress_history_no_goal(dw: DeficitWorld) -> None:
 
 
 def test_weight_progress_uses_daily_calibration_k() -> None:
-    """平均缺口 = k × 全天消耗 − 摄入，k 用当天的校准系数（这里 ≈ 2500 / 2400）。"""
+    """平均缺口 = k × 全天消耗 − 摄入，k 用当天的校准系数（这里 ≈ 2500 / 2400）。
+    weight-fix 重写：按加权平均 Σ w(i) × 缺口 ÷ Σ w(i)，w(i) = 0.5 ^ (i / 7)。"""
     w = linear_burn_world()
     wp = progress(w)
-    expected = []
+    num = den = 0.0
     for i in range(1, 31):
         k = R().energy_day(w.store, w.a, ago(i)).calibration_k
-        expected.append(k * 2400 - 2000)
+        num += 0.5 ** (i / 7) * (k * 2400 - 2000)
+        den += 0.5 ** (i / 7)
     assert wp["complete_days"] == 30
-    assert wp["avg_deficit"] == pytest.approx(sum(expected) / 30, abs=0.5)
+    assert wp["avg_deficit"] == pytest.approx(num / den, abs=0.5)
     assert wp["avg_deficit"] > 450  # k = 1 时只有 400
 
 
@@ -808,7 +828,8 @@ def test_weight_progress_isolation(dw: DeficitWorld) -> None:
     log_intakes(ns, dw.b, {i: 0.0 for i in range(1, 31) if i % 3})  # 20 天，不连续（k = 1）
     flat_weights(ns, dw.b, "Europe/London", kg=60.0)
     wp = progress(dw)
-    assert (wp["complete_days"], wp["days"]) == (10, 73)
+    a_days = ref_days(PROGRESS_INTAKES, 0)  # weight-fix 重写：加权平均下为 74
+    assert (wp["complete_days"], wp["days"]) == (10, a_days)
     assert wp["trend_kg"] == pytest.approx(TREND)
     wb = progress(dw, account_id=dw.b)
     assert wb["reason"] == "no_goal"
@@ -819,7 +840,7 @@ def test_weight_progress_isolation(dw: DeficitWorld) -> None:
     assert wb["complete_days"] == 20
     assert wb["avg_deficit"] == pytest.approx(2000)  # B 的消耗 2000、摄入 0
     assert wb["days"] == math.ceil(5.0 * KCAL_PER_KG / 2000)  # 19.25 → 20
-    assert progress(dw)["days"] == 73
+    assert progress(dw)["days"] == a_days
 
 
 # ================================================================ eta_trend（report）
@@ -851,20 +872,24 @@ def test_eta_trend_sub_range_and_isolation(dw: DeficitWorld) -> None:
 
 
 def test_api_today_weight_progress(dw: DeficitWorld) -> None:
-    setup_progress(dw, {**PROGRESS_INTAKES, 1: 1000.0})
+    """weight-fix 重写：天数、比昨天按加权平均（今天 55、昨天 74）。"""
+    intakes = {**PROGRESS_INTAKES, 1: 1000.0}
+    setup_progress(dw, intakes)
+    now, before = ref_days(intakes, 0), ref_days(intakes, 1)
+    assert now is not None and before is not None
     body = today_json(dw.alice())
     wp = body["weight_progress"]
     assert set(wp) >= PROGRESS_KEYS
     assert wp["target_kg"] == pytest.approx(TARGET)
     assert wp["trend_kg"] == pytest.approx(TREND)
     assert wp["remaining_kg"] == pytest.approx(TREND - TARGET)
-    assert wp["days"] == 62
-    assert wp["eta"] == (D + timedelta(days=62)).isoformat()
-    assert wp["delta_vs_yesterday"] == 11
+    assert wp["days"] == now
+    assert wp["eta"] == (D + timedelta(days=now)).isoformat()
+    assert wp["delta_vs_yesterday"] == before - now
     assert wp["reason"] is None
     assert wp["complete_days"] == 11
     assert len(wp["history"]) == 30
-    assert (wp["history"][-1]["day"], wp["history"][-1]["days"]) == (D.isoformat(), 62)
+    assert (wp["history"][-1]["day"], wp["history"][-1]["days"]) == (D.isoformat(), now)
     assert set(body["energy"]) >= NEW_ENERGY_KEYS
 
 
@@ -894,21 +919,24 @@ def test_api_today_weight_progress_isolation(dw: DeficitWorld) -> None:
     assert wp_b["reason"] == "no_goal"
     assert wp_b["target_kg"] is None
     assert wp_b["trend_kg"] is None
-    assert today_json(dw.alice())["weight_progress"]["days"] == 73
+    assert today_json(dw.alice())["weight_progress"]["days"] == ref_days(PROGRESS_INTAKES, 0)
 
 
 def test_api_today_uses_account_today_for_progress() -> None:
     """时钟推进到上海第二天：A 的"今天"是 D+1，D 变成过去的日子。
 
     deficit-streak 重写：D 的 Garmin bmr 1100 ÷ b_ref 1900 ≈ 0.58 < 0.9 → 只有半天数据，没有消耗
-    数据（0.3），不计入平均缺口 → 仍是 10 个完整日、平均 500；天数从 D+1 起算。"""
+    数据（0.3），不计入平均缺口 → 仍是 10 个完整日、平均 500；天数从 D+1 起算。
+    weight-fix 重写：平均缺口按加权平均，权重的 age 从 D+1 起算（today_i = −1）。"""
     w = DeficitWorld()
     setup_progress(w)
     w.clock.advance(hours=13)  # 上海 D+1 01:00
     wp = today_json(w.alice())["weight_progress"]
+    avg = ref_avg(PROGRESS_INTAKES, -1)
+    assert avg is not None
     assert wp["complete_days"] == 10
-    assert wp["avg_deficit"] == pytest.approx(500)
-    assert wp["days"] == math.ceil((TREND - TARGET) * KCAL_PER_KG / 500)
+    assert wp["avg_deficit"] == pytest.approx(avg)
+    assert wp["days"] == math.ceil((TREND - TARGET) * KCAL_PER_KG / avg)
     assert wp["eta"] == (D + timedelta(days=1 + wp["days"])).isoformat()
 
 

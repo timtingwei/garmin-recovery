@@ -16,19 +16,51 @@ MIN_DAY_FRACTION = 0.9
 
 
 def ema(values: Sequence[float | None], alpha: float = 0.25) -> list[float | None]:
-    """体重趋势线：指数移动平均。
+    """体重趋势线：按间隔天数修正的指数平均（docs/specs/weight-fix.md 第 2 节）。
 
-    公式：trend_0 = 第一个有值的称重；
-          trend_i = trend_{i−1} + α × (w_i − trend_{i−1})，α = 0.25（≈ 7 天平均）。
-    没有称重的天（None）沿用前一天的趋势值；第一个称重之前为 None。
+    values 按天对齐，None 表示当天没有称重。
+    公式：trend_0 = 第一次称重；
+          trend_i = trend_{i−1} + α_i × (w_i − trend_{i−1})，
+          α_i = 1 − (1 − α)^Δd_i，Δd_i = 本次与上一次称重相隔的天数（≥ 1），α = 0.25。
+    每天都称时 α_i = α，与普通指数平均相同；隔 n 天称一次时相当于中间每天都看到了这次的读数，
+    滞后按天数计而不是按称重次数计。没有称重的天沿用前一天的趋势值；第一次称重之前为 None。
+    参考：指数平滑（Brown 1956）；The Hacker's Diet（J. Walker）的体重趋势线。
     """
     out: list[float | None] = []
     trend: float | None = None
-    for v in values:
+    last = 0
+    for i, v in enumerate(values):
         if v is not None:
-            trend = v if trend is None else trend + alpha * (v - trend)
+            if trend is None:
+                trend = v
+            else:
+                a_i = 1 - (1 - alpha) ** (i - last)
+                trend = trend + a_i * (v - trend)
+            last = i
         out.append(trend)
     return out
+
+
+MIN_RATE_SPAN_DAYS = 4
+
+
+def weekly_rate(points: Sequence[tuple[int, float]]) -> float | None:
+    """称重的每周变化速度（kg/周），docs/specs/weight-fix.md 第 4 节。
+
+    points = [(天序号, 体重)]，天序号为相对某天的整数天数。
+    公式：最小二乘斜率 b = Σ (x − x̄)(y − ȳ) ÷ Σ (x − x̄)²，每周速度 = b × 7。
+    少于 2 次称重，或首末称重相隔 < 4 天 → None。
+    """
+    if len(points) < 2:
+        return None
+    xs = [float(x) for x, _ in points]
+    if max(xs) - min(xs) < MIN_RATE_SPAN_DAYS:
+        return None
+    ys = [y for _, y in points]
+    mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+    sxx = sum((x - mx) ** 2 for x in xs)
+    sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys, strict=True))
+    return sxy / sxx * 7
 
 
 def calibration(

@@ -30,6 +30,15 @@ function eatBack(en, isToday) {
     : `<p class="reason">${day}运动比平时少 ${n0(-x)} → 额度少 ${n0(-y)}</p>`;
 }
 
+// 每日反馈（docs/specs/weight-fix.md 6.2）：只在今天、有缺口时显示，不出现负数
+function feedback(en, isToday) {
+  if (!isToday || en.fat_g_today == null) return "";
+  const text = en.eta_gain_days == null
+    ? `按现在吃的，今天 ≈ 减脂 ${en.fat_g_today} 克`
+    : `按现在吃的，今天 ≈ 减脂 ${en.fat_g_today} 克，让目标近了 ${en.eta_gain_days} 天`;
+  return `<p class="reason good">${text}</p>`;
+}
+
 /**
  * en：/api/today 或 /api/food 的 energy。
  * opts.isToday：看的是不是今天；opts.done：今天已点"今天吃完了"；opts.buttons：底部按钮的 HTML（只有今日页传）
@@ -51,6 +60,7 @@ export function deficitCard(en, { isToday, done = false, buttons = "", id = "" }
     ${big}
     <div class="meter dc-meter"><i style="width:${pct * 100}%;background:var(${a >= D ? "--good" : "--warn"})"></i></div>
     <div class="row dc-meter-lab"><span>${isToday ? "今天结束时预计缺口" : "当天缺口"} <b class="num">${n0(a)}</b></span><span>目标 ${n0(D)}</span></div>
+    ${feedback(en, isToday)}
     <dl class="dc-rows">
       <dt>已吃</dt><dd class="num">${n0(en.intake_kcal)}</dd>
       <dt>${isToday ? "预计全天消耗" : "全天消耗"}</dt><dd class="num">${n0(en.projected_burn)}</dd>

@@ -70,6 +70,13 @@ def _day(d: date | str) -> str:
     return d.isoformat() if isinstance(d, date) else date.fromisoformat(d).isoformat()
 
 
+class _Unset:
+    """update_weight 里"没传 body_fat_pct"的标记（None 表示清空）。"""
+
+
+UNSET = _Unset()
+
+
 class NutritionStore:
     def __init__(self, store: Store) -> None:
         self.db = store.db
@@ -313,10 +320,56 @@ class NutritionStore:
 
     def manual_weights(self, account_id: int) -> list[dict[str, Any]]:
         rows = self.db.execute(
-            "SELECT ts_utc, weight_kg, body_fat_pct FROM manual_weigh_in WHERE account_id = ?",
+            "SELECT id, ts_utc, weight_kg, body_fat_pct FROM manual_weigh_in WHERE account_id = ?",
             (account_id,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    def manual_weight(self, account_id: int, weight_id: int) -> dict[str, Any]:
+        """一条手动称重；不存在或不属于该账号 → KeyError。"""
+        row = self.db.execute(
+            "SELECT id, ts_utc, weight_kg, body_fat_pct FROM manual_weigh_in "
+            "WHERE id = ? AND account_id = ?",
+            (weight_id, account_id),
+        ).fetchone()
+        if row is None:
+            raise KeyError(weight_id)
+        return dict(row)
+
+    def update_weight(
+        self,
+        account_id: int,
+        weight_id: int,
+        *,
+        weight_kg: float | None = None,
+        body_fat_pct: float | None | _Unset = UNSET,
+        ts_utc: str | None = None,
+    ) -> dict[str, Any]:
+        """修改手动称重，未传的字段不变（body_fat_pct 可显式设为 None）。
+        不存在或不属于该账号 → KeyError。返回修改后的记录。"""
+        cur = self.manual_weight(account_id, weight_id)
+        fat = cur["body_fat_pct"] if isinstance(body_fat_pct, _Unset) else body_fat_pct
+        new = {
+            "weight_kg": cur["weight_kg"] if weight_kg is None else weight_kg,
+            "body_fat_pct": fat,
+            "ts_utc": cur["ts_utc"] if ts_utc is None else ts_utc,
+        }
+        with self.db:
+            self.db.execute(
+                "UPDATE manual_weigh_in SET weight_kg = ?, body_fat_pct = ?, ts_utc = ? "
+                "WHERE id = ? AND account_id = ?",
+                (new["weight_kg"], new["body_fat_pct"], new["ts_utc"], weight_id, account_id),
+            )
+        return self.manual_weight(account_id, weight_id)
+
+    def delete_weight(self, account_id: int, weight_id: int) -> None:
+        """删除手动称重；不存在或不属于该账号 → KeyError。"""
+        self.manual_weight(account_id, weight_id)
+        with self.db:
+            self.db.execute(
+                "DELETE FROM manual_weigh_in WHERE id = ? AND account_id = ?",
+                (weight_id, account_id),
+            )
 
     def get_goal(self, account_id: int) -> dict[str, Any]:
         row = self.db.execute(

@@ -2,7 +2,7 @@
 
 在 webworld 的数据集（A "me" 上海 MALE，B "family" 伦敦 FEMALE，D = 2026-11-20）上补充：
 覆盖消耗（daily_stats.total_kcal）、按天写饮食记录、写手动 / Garmin 称重，以及独立的参考实现
-（EMA），用来计算期望值。不改变 webworld 的已有行为。
+（EMA；weight-fix 起按间隔天数修正，见 ref_ema），用来计算期望值。不改变 webworld 的已有行为。
 
 接口约定（Lead 确认）：
 - garmin_recovery.metrics.energy：ema、calibration、suggested_intake（签名见规格）
@@ -77,10 +77,29 @@ def morning_utc(day: date, tz: str = TZ_A, h: int = 7, m: int = 0) -> str:
 
 
 def ref_ema(values: Sequence[float | None], alpha: float = ALPHA) -> list[float | None]:
-    """参考实现：trend_0 = 第一次称重；trend_t = trend_{t−1} + α (w_t − trend_{t−1})。
+    """参考实现（docs/specs/weight-fix.md 第 2 节，按间隔天数修正的指数平均）：
 
-    None 沿用前值。
+    trend_0 = 第一次称重；trend_i = trend_{i−1} + α_i (w_i − trend_{i−1})，
+    α_i = 1 − (1 − α)^Δd_i，Δd_i = 本次与上一次称重相隔的天数（按 values 的下标）。
+    None 沿用前值；每天都称时与旧定义（α_i = α）相同。
     """
+    out: list[float | None] = []
+    prev: float | None = None
+    last = 0
+    for i, v in enumerate(values):
+        if v is not None:
+            if prev is None:
+                prev = v
+            else:
+                a_i = 1 - (1 - alpha) ** (i - last)
+                prev = prev + a_i * (v - prev)
+            last = i
+        out.append(prev)
+    return out
+
+
+def ref_ema_old(values: Sequence[float | None], alpha: float = ALPHA) -> list[float | None]:
+    """旧定义（nutrition-weight）：只在称重日移动 α，不看间隔天数。用来对比新旧算法。"""
     out: list[float | None] = []
     prev: float | None = None
     for v in values:

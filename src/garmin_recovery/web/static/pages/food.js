@@ -1,11 +1,28 @@
 import { deficitCard } from "../deficit.js";
-import { esc } from "../util.js";
+import { esc, localTime } from "../util.js";
 
 export const MEAL_NAMES = { breakfast: "早餐", lunch: "午餐", dinner: "晚餐", snack: "加餐" };
 const SERVINGS = [0.5, 1, 1.5, 2];
 const round = (v) => (v == null ? "—" : Math.round(v).toLocaleString());
 
 // 按当前时间推荐一个餐别
+// 最近称重（docs/specs/weight-fix.md 1）：手动的可以改、删；Garmin 的只读（去 Garmin Connect 改）
+function recentWeights(items) {
+  if (!items) return "";
+  if (!items.length) return '<p class="reason">最近 14 天没有称重</p>';
+  const rows = items.map((w) => {
+    const lt = localTime(w.ts_utc), manual = w.source === "manual";
+    const tag = manual ? '<span class="pill">手动</span>' : '<span class="pill">Garmin</span>';
+    const btns = manual
+      ? `<button class="link" data-edit-weight="${w.id}">改</button> <button class="link" data-del-weight="${w.id}">删</button>`
+      : "";
+    const warn = w.suspect && w.trend_diff_kg != null
+      ? `<div class="reason warn">这次和趋势相差 ${Math.abs(w.trend_diff_kg).toFixed(1)} kg，是不是填错了？</div>` : "";
+    return `<div class="weigh-row"><div class="row"><span>${lt.md} ${lt.hm} · <b>${w.weight_kg.toFixed(1)}</b> kg ${tag}</span><span>${btns}</span></div>${warn}</div>`;
+  }).join("");
+  return `<h2 style="margin-top:14px">最近称重</h2>${rows}`;
+}
+
 export function defaultMeal() {
   const h = new Date().getHours();
   return h < 10 ? "breakfast" : h < 15 ? "lunch" : h < 21 ? "dinner" : "snack";
@@ -91,6 +108,7 @@ export function render(state, data) {
         <button type="submit" class="add">记录</button>
       </form>
       <p class="sub" id="weightInfo">${f.weightInfo || ""}</p>
+      ${recentWeights(f.weights)}
     </section>
   </div>`;
 }

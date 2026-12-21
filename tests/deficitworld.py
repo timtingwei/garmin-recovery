@@ -190,6 +190,34 @@ def setup_progress(dw: DeficitWorld, intakes: dict[int, float] | None = None) ->
     return complete
 
 
+ETA_HALF_LIFE = 7  # docs/specs/weight-fix.md 6.1
+
+
+def eta_weight(age: int) -> float:
+    """加权平均缺口的权重 w(d) = 0.5 ^ (age / 7)，age = today − d（昨天 age = 1）。"""
+    return float(0.5 ** (age / ETA_HALF_LIFE))
+
+
+def ref_avg(
+    complete: dict[int, float],
+    today_i: int,
+    burn: float = A_B,
+    no_burn: Iterable[int] = (10,),
+) -> float | None:
+    """参考实现（k = 1，weight-fix 6.1）：today = D − today_i，窗口 today−30 … today−1 里有消耗
+    数据的完整日的加权平均缺口 A = Σ w × 缺口 ÷ Σ w；没有这样的日子 → None。"""
+    skip = set(no_burn)
+    pairs = [
+        (i - today_i, burn - kcal)
+        for i, kcal in complete.items()
+        if today_i + 1 <= i <= today_i + 30 and i not in skip
+    ]
+    if not pairs:
+        return None
+    total = sum(eta_weight(age) for age, _ in pairs)
+    return sum(eta_weight(age) * d for age, d in pairs) / total
+
+
 def ref_days(
     complete: dict[int, float],
     today_i: int,
@@ -197,21 +225,19 @@ def ref_days(
     no_burn: Iterable[int] = (10,),
     remaining: float = TREND - TARGET,
 ) -> int | None:
-    """参考实现（k = 1）：today = D − today_i，窗口 today−30 … today−1 里有消耗数据的完整日。"""
+    """参考实现（k = 1）：today = D − today_i，天数 = ceil(剩余 × 7700 ÷ A)，A 见 ref_avg。
+
+    weight-fix 6.1 起 A 由 30 天等权平均改为半衰期 7 天的加权平均。"""
     skip = set(no_burn)
-    vals = [
-        burn - kcal
-        for i, kcal in complete.items()
-        if today_i + 1 <= i <= today_i + 30 and i not in skip
-    ]
+    n = sum(1 for i in complete if today_i + 1 <= i <= today_i + 30 and i not in skip)
     if remaining <= 0:
         return 0
-    if len(vals) < 7:
+    if n < 7:
         return None
-    avg = sum(vals) / len(vals)
-    if avg <= 0:
+    avg = ref_avg(complete, today_i, burn, no_burn)
+    if avg is None or avg <= 0:
         return None
-    return math.ceil(remaining * KCAL_PER_KG / avg)
+    return math.ceil(round(remaining * KCAL_PER_KG / avg, 9))
 
 
 def linear_burn_world() -> DeficitWorld:

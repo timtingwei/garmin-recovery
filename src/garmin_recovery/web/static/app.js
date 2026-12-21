@@ -1,5 +1,5 @@
 import { AuthError, api } from "./api.js";
-import { esc } from "./util.js";
+import { esc, localTime } from "./util.js";
 import * as food from "./pages/food.js";
 import * as me from "./pages/me.js";
 import * as photo from "./pages/photo.js";
@@ -136,6 +136,7 @@ async function load() {
     const d = state.food.day || state.baseDay;
     state.food.day = d;
     if (!state.food.cache[d]) state.food.cache[d] = await fresh(gen, api.food(d));
+    if (!state.food.weights) state.food.weights = (await fresh(gen, api.weights(14))).items;
   }
 }
 // 连续达成卡片的"本周一到周日"：加载这一周涉及的月份（最多两个月）。失败不影响页面，只是不显示这一行
@@ -261,12 +262,14 @@ async function syncNow() {
 
 // 数据有变化（同步、补拉、绑定）：清空健康数据缓存，下次打开页面时重新加载
 // 当前停在健康数据页面时立即重新加载它（不管是哪条异步路径清空的缓存，都不会停在"加载中"）（Codex PR 26）
+// 饮食页的所有缓存（各天饮食、最近称重）一起失效：同步、补拉、改饮食、改称重都走这里（Codex PR 56）
+function clearFoodCaches() { state.food.cache = {}; state.food.weights = null; }
 function clearDataCaches() {
   Object.assign(state, { todayCache: {}, baseDay: null, todayDay: null, calCache: {} }); state.trend.data = {};
   // 月历的"本月"也随日期基准失效（页面跨月开着，同步后要能切到新的本月，Codex PR 47）
   Object.assign(state.trend, { month: null, nowMonth: null, calSel: null });
   state.sport = { items: [], more: false, selected: null, loaded: false };
-  state.food.cache = {};
+  clearFoodCaches();
   if (state.me && state.page !== "me") { const gen = state.gen; setTimeout(() => { if (gen === state.gen && state.page !== "me") go(state.page); }); }
 }
 
@@ -476,10 +479,26 @@ function finishToday() {
 // intakeDay = 改了哪天的饮食记录；改的是今天时取消"今天吃完了"，需要重新确认（规格 3.2，Codex PR 47）
 function foodChanged(intakeDay = null) {
   if (intakeDay && intakeDay === state.baseDay) clearDone();
-  state.food.cache = {}; state.todayCache = {}; state.calCache = {};
+  clearFoodCaches(); state.todayCache = {}; state.calCache = {};
   for (const k of Object.keys(state.trend.data)) if (/^(kcal|weight|eta):/.test(k)) delete state.trend.data[k];
 }
 // 饮食页的错误提示：优先显示在正在编辑的条目里，其次手动表单，都没有时弹窗（Codex PR 34）
+// 最近称重的改、删（docs/specs/weight-fix.md 1）：改用输入框，删前确认
+function weightClick(t) {
+  const id = +(t.dataset.editWeight || t.dataset.delWeight);
+  const w = (state.food.weights || []).find((x) => x.id === id);
+  if (!w) return;
+  const lt = localTime(w.ts_utc), when = `${lt.d.getMonth() + 1}月${lt.d.getDate()}日 ${lt.hm}`;
+  if (t.dataset.delWeight) {
+    if (!confirm(`删除 ${when} 的 ${w.weight_kg.toFixed(1)} kg？`)) return;
+    return foodAction(() => api.deleteWeight(id), false);
+  }
+  const v = prompt(`修改 ${when} 的体重（kg）`, w.weight_kg.toFixed(1));
+  if (v == null) return;
+  const kg = parseFloat(v);
+  if (!(kg >= 20 && kg <= 300)) { alert("请输入 20–300 之间的体重"); return; }
+  return foodAction(() => api.patchWeight(id, { weight_kg: kg }), false);
+}
 function foodErr(msg) {
   const el = $("#editErr") || $("#logErr");
   if (el) el.textContent = msg; else alert(msg);
@@ -504,7 +523,7 @@ async function saveSetting(changes) {
 }
 
 document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-page],[data-range],[data-chart],[data-act],[data-back],[data-jump],[data-goto-act],[data-more],[data-toggle],[data-logout],[data-retry],[data-day-back],[data-meal],[data-add-item],[data-del-log],[data-incomplete],[data-goto-food],[data-edit-log],[data-edit-meal],[data-cancel-edit],[data-save-log],[data-sync-now],[data-garmin-form],[data-garmin-cancel],[data-garmin-test],[data-backfill],[data-member-form],[data-member-cancel],[data-pw-form],[data-pw-cancel],[data-log-combo],[data-del-combo],[data-save-combo],[data-manual],[data-photo-start],[data-photo-close],[data-photo-del],[data-photo-go],[data-photo-back],[data-photo-size],[data-photo-share],[data-photo-remove],[data-photo-add],[data-photo-save],[data-finish-today],[data-undo-finish],[data-cal-month],[data-cal-day]");
+  const t = e.target.closest("[data-page],[data-range],[data-chart],[data-act],[data-back],[data-jump],[data-goto-act],[data-more],[data-toggle],[data-logout],[data-retry],[data-day-back],[data-meal],[data-add-item],[data-del-log],[data-incomplete],[data-goto-food],[data-edit-log],[data-edit-meal],[data-cancel-edit],[data-save-log],[data-sync-now],[data-garmin-form],[data-garmin-cancel],[data-garmin-test],[data-backfill],[data-member-form],[data-member-cancel],[data-pw-form],[data-pw-cancel],[data-log-combo],[data-del-combo],[data-edit-weight],[data-del-weight],[data-save-combo],[data-manual],[data-photo-start],[data-photo-close],[data-photo-del],[data-photo-go],[data-photo-back],[data-photo-size],[data-photo-share],[data-photo-remove],[data-photo-add],[data-photo-save],[data-finish-today],[data-undo-finish],[data-cal-month],[data-cal-day]");
   if (!t || !state.me) return;
   try {
     if (t.dataset.page) { window.scrollTo(0, 0); return go(t.dataset.page); }
@@ -555,6 +574,7 @@ document.addEventListener("click", async (e) => {
       return foodAction(() => api.deleteCombo(+t.dataset.delCombo));
     }
     if (t.dataset.saveCombo) return saveCombo(t.dataset.saveCombo);
+    if (t.dataset.editWeight || t.dataset.delWeight) return weightClick(t);
     if (t.closest("[data-photo-start],[data-photo-close],[data-photo-del],[data-photo-go],[data-photo-back],[data-photo-size],[data-photo-share],[data-photo-remove],[data-photo-add],[data-photo-save]")) return photoClick(t);
     if (t.hasAttribute("data-incomplete")) {
       const cur = state.food.cache[state.food.day];

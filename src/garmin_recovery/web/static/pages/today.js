@@ -1,5 +1,6 @@
 import { css } from "../charts.js";
 import { deficitCard } from "../deficit.js";
+import { bmrGapTip, weightEtaLine } from "../progress.js";
 import { isDone, streakCard, todayMet } from "../streak.js";
 import { REASON, ZONE_CLASS, ZONE_TEXT, esc, hm, localTime, ring, typeName } from "../util.js";
 
@@ -26,7 +27,7 @@ function progressCard(wp) {
     : wp.reason === "not_losing" ? '<p class="reason">按最近节奏体重不会下降</p>'
     : wp.days > 3650 || !wp.eta ? '<p class="reason">按最近节奏需要超过 10 年，缺口太小了</p>'
     : `<div class="row"><span>按最近节奏约 <span class="big">${wp.days}</span> 天<span class="sub">（${md(wp.eta)}）</span></span>${wp.delta_vs_yesterday == null ? "" : wp.delta_vs_yesterday > 0 ? `<span class="pill good">比昨天 ↓${wp.delta_vs_yesterday} 天</span>` : wp.delta_vs_yesterday < 0 ? `<span class="pill warn">比昨天 ↑${-wp.delta_vs_yesterday} 天</span>` : '<span class="pill">持平</span>'}</div>`;
-  return `<section class="card" id="d-progress"><h2>减重进度</h2><p>${head}</p>${body}${spark(wp.history)}</section>`;
+  return `<section class="card" id="d-progress"><h2>减重进度</h2><p>${head}</p>${body}${weightEtaLine(wp)}${bmrGapTip(wp)}${spark(wp.history)}</section>`;
 }
 
 // 本周一到周日的状态（月历接口，按月缓存在 state.calCache）；还没加载完时返回 null

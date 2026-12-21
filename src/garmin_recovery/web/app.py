@@ -39,6 +39,7 @@ from garmin_recovery.report.energy import (
     energy_day,
     eta_trend,
     kcal_trend,
+    weight_entries,
     weight_progress,
     weight_trend,
 )
@@ -119,6 +120,15 @@ class DayBody(BaseModel):
 class WeightBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     weight_kg: Annotated[float, Field(ge=20, le=300)]
+    body_fat_pct: Annotated[float, Field(ge=1, le=70)] | None = None
+    time: datetime | None = None
+
+
+class WeightPatch(BaseModel):
+    """PATCH /api/weight/{id}：只改带了的字段，至少带一个（weight-fix 1）。"""
+
+    model_config = ConfigDict(extra="forbid")
+    weight_kg: Annotated[float, Field(ge=20, le=300)] | None = None
     body_fat_pct: Annotated[float, Field(ge=1, le=70)] | None = None
     time: datetime | None = None
 
@@ -954,6 +964,45 @@ def create_app(
         ts = t.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         nutrition.add_weight(user.account_id, ts, body.weight_kg, body.body_fat_pct)
         return JSONResponse({"ts_utc": ts, "weight_kg": body.weight_kg}, status_code=201)
+
+    @app.get("/api/weight")
+    async def list_weights(request: Request, days: int = 60) -> Any:
+        if not 1 <= days <= 365:
+            raise HTTPException(422, "days must be 1-365")
+        user = current(request)
+        today = today_of(user)
+        start = today - timedelta(days=days - 1)
+        return {"items": weight_entries(store, user.account_id, start, today)}
+
+    @app.patch("/api/weight/{weight_id}")
+    async def update_weight(request: Request, weight_id: int, body: WeightPatch) -> Any:
+        user = current(request)
+        fields = body.model_fields_set
+        if not fields:
+            raise HTTPException(422, "nothing to update")
+        if "weight_kg" in fields and body.weight_kg is None:
+            raise HTTPException(422, "weight_kg cannot be null")
+        ts = None
+        if "time" in fields:
+            if body.time is None or body.time.tzinfo is None:
+                raise HTTPException(422, "time must include a timezone")
+            ts = body.time.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        kwargs: dict[str, Any] = {"weight_kg": body.weight_kg, "ts_utc": ts}
+        if "body_fat_pct" in fields:
+            kwargs["body_fat_pct"] = body.body_fat_pct
+        try:
+            row = nutrition.update_weight(user.account_id, weight_id, **kwargs)
+        except KeyError:
+            raise HTTPException(404, "not found") from None
+        return {**row, "source": "manual"}
+
+    @app.delete("/api/weight/{weight_id}")
+    async def delete_weight(request: Request, weight_id: int) -> Response:
+        try:
+            nutrition.delete_weight(current(request).account_id, weight_id)
+        except KeyError:
+            raise HTTPException(404, "not found") from None
+        return Response(status_code=204)
 
     @app.get("/api/goal")
     async def get_goal(request: Request) -> Any:

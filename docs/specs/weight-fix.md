@@ -156,6 +156,13 @@ A = Σ w(d) × 缺口(d) ÷ Σ w(d)
 - [ ] 多账号：所有新查询都按 account_id 过滤，两个账号的称重互不影响
 - [ ] 时区：按账号时区划分"当天"
 
+## 澄清（2026-12-21，Lead，写测试时发现）
+1. `NutritionStore.update_weight(account_id, weight_id, *, weight_kg=..., body_fat_pct=..., ts_utc=...)`：关键字参数，未传的字段不改；id 不存在或不属于该账号 → `KeyError`（与 NutritionStore 其他方法一致）。`delete_weight(account_id, weight_id)` 同样规则
+2. "最近 N 天"一律包含今天（账号本地日期）：`GET /api/weight?days=N` 为 [today − N + 1, today]；`weight_rate_kg` 的 28 天为 [today − 27, today]；`bmr_gap_pct` 的 14 天为今天之前 14 天 [today − 14, today − 1]（今天的 Garmin bmr 不完整）
+3. 只有 1 次称重时 `span_days = 0`
+4. "已达成"（weight_eta_days 为 null）按 `latest_kg ≤ 目标` 判断
+5. `bmr_gap_pct` 的 Garmin 值用 b_ref（当天之前 14 天 Garmin bmr 中位数，沿用 deficit-streak 定义）
+
 ## 涉及文件
 - src/garmin_recovery/metrics/energy.py（ema）
 - src/garmin_recovery/report/energy.py（weight_trend、eta、weight_progress、可疑标记）
