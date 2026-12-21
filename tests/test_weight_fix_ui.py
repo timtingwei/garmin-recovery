@@ -178,3 +178,110 @@ def test_page_modules_served(client: TestClient, page: str) -> None:
         resp = client.get(f"/static/{rel}")
         assert resp.status_code == 200, rel
         assert resp.text == p.read_text(encoding="utf-8"), rel
+
+
+# ================================================================ 1 最近称重缓存失效（Codex PR 56）
+
+
+def _skip_string(code: str, i: int) -> int:
+    """从引号 code[i] 开始跳过一个字符串 / 模板字符串，返回结束引号之后的位置。"""
+    quote = code[i]
+    i += 1
+    while i < len(code):
+        ch = code[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == quote:
+            return i + 1
+        if quote == "`" and code.startswith("${", i):
+            i = _match_brace(code, i + 1) + 1
+            continue
+        i += 1
+    return i
+
+
+def _match_brace(code: str, i: int) -> int:
+    """code[i] == "{"，返回与之配对的 "}" 的位置（跳过字符串里的括号）。"""
+    depth = 0
+    while i < len(code):
+        ch = code[i]
+        if ch in "'\"`":
+            i = _skip_string(code, i)
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    raise AssertionError("app.js 括号不配对")
+
+
+_FUNC_HEAD_RES = [
+    re.compile(r"\b(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{"),
+    re.compile(
+        r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?"
+        r"(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>\s*\{"
+    ),
+]
+
+
+def _named_functions(code: str) -> list[tuple[str, int, int]]:
+    """具名函数（function 声明和 const x = () => {}）：[(名字, 函数体起点, 函数体终点)]。"""
+    out = []
+    for rx in _FUNC_HEAD_RES:
+        for m in rx.finditer(code):
+            start = m.end() - 1
+            out.append((m.group(1), start, _match_brace(code, start)))
+    return out
+
+
+_CLEAR_WEIGHTS = re.compile(
+    r"\bstate\.food\.weights\s*=(?!=)\s*(?:null|undefined|void\s+0)\b|\bdelete\s+state\.food\.weights\b"
+)
+_CLEAR_CACHE = re.compile(r"\bstate\.food\.cache\s*=(?!=)\s*\{\s*\}")
+
+
+def _clears_weights(name: str, bodies: dict[str, str], seen: frozenset[str] = frozenset()) -> bool:
+    """函数体里直接把 state.food.weights 置空，或调用了一个会置空它的具名函数。"""
+    body = bodies[name]
+    if _CLEAR_WEIGHTS.search(body):
+        return True
+    seen = seen | {name}
+    return any(
+        _clears_weights(other, bodies, seen)
+        for other in bodies
+        if other not in seen and re.search(rf"(?<![\w$.]){re.escape(other)}\s*\(", body)
+    )
+
+
+def _weights_cache_problems(code: str) -> list[str]:
+    funcs = _named_functions(code)
+    bodies = {name: code[s : e + 1] for name, s, e in funcs}
+    problems = []
+    # 1. 每处 state.food.cache = {} 所在的（最内层具名）函数也要清掉 state.food.weights
+    for m in _CLEAR_CACHE.finditer(code):
+        enclosing = [f for f in funcs if f[1] < m.start() < f[2]]
+        if not enclosing:
+            continue  # 顶层初始化
+        name = min(enclosing, key=lambda f: f[2] - f[1])[0]
+        if not _clears_weights(name, bodies):
+            problems.append(f"{name} 只清了 state.food.cache，没有清 state.food.weights")
+    # 2. 同步 / 补拉完成路径和改饮食 / 称重路径都要让最近称重失效
+    for name in ("clearDataCaches", "foodChanged"):
+        if name not in bodies:
+            problems.append(f"找不到函数 {name}")
+        elif not _clears_weights(name, bodies):
+            problems.append(f"{name} 没有清 state.food.weights")
+    return problems
+
+
+def test_recent_weights_cache_cleared_with_food_cache() -> None:
+    """规格 1 + Codex PR 56：同步 / 补拉完成（clearDataCaches）和改饮食、改删称重（foodChanged）
+    后，饮食页"最近称重"缓存 state.food.weights 必须和 state.food.cache 一起失效，
+    不允许存在只清 state.food.cache 不清 state.food.weights 的路径。"""
+    code = strip_js_comments(_read(STATIC / "app.js"))
+    assert _CLEAR_CACHE.search(code), "app.js 里应有清空 state.food.cache 的代码"
+    assert _weights_cache_problems(code) == []
