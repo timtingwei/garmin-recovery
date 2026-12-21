@@ -262,12 +262,14 @@ async function syncNow() {
 
 // 数据有变化（同步、补拉、绑定）：清空健康数据缓存，下次打开页面时重新加载
 // 当前停在健康数据页面时立即重新加载它（不管是哪条异步路径清空的缓存，都不会停在"加载中"）（Codex PR 26）
+// 饮食页的所有缓存（各天饮食、最近称重）一起失效：同步、补拉、改饮食、改称重都走这里（Codex PR 56）
+function clearFoodCaches() { state.food.cache = {}; state.food.weights = null; }
 function clearDataCaches() {
   Object.assign(state, { todayCache: {}, baseDay: null, todayDay: null, calCache: {} }); state.trend.data = {};
   // 月历的"本月"也随日期基准失效（页面跨月开着，同步后要能切到新的本月，Codex PR 47）
   Object.assign(state.trend, { month: null, nowMonth: null, calSel: null });
   state.sport = { items: [], more: false, selected: null, loaded: false };
-  state.food.cache = {};
+  clearFoodCaches();
   if (state.me && state.page !== "me") { const gen = state.gen; setTimeout(() => { if (gen === state.gen && state.page !== "me") go(state.page); }); }
 }
 
@@ -477,7 +479,7 @@ function finishToday() {
 // intakeDay = 改了哪天的饮食记录；改的是今天时取消"今天吃完了"，需要重新确认（规格 3.2，Codex PR 47）
 function foodChanged(intakeDay = null) {
   if (intakeDay && intakeDay === state.baseDay) clearDone();
-  state.food.cache = {}; state.food.weights = null; state.todayCache = {}; state.calCache = {};
+  clearFoodCaches(); state.todayCache = {}; state.calCache = {};
   for (const k of Object.keys(state.trend.data)) if (/^(kcal|weight|eta):/.test(k)) delete state.trend.data[k];
 }
 // 饮食页的错误提示：优先显示在正在编辑的条目里，其次手动表单，都没有时弹窗（Codex PR 34）
