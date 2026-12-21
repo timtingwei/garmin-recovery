@@ -8,7 +8,7 @@
 ## 进行中
 | 功能 | 规格 | Issue / PR | 当前阶段 | 负责 |
 |---|---|---|---|---|
-| 体重趋势、每周速度、预计达成修正与手动体重管理 | specs/weight-fix.md | — | 规格已审核，待派发 | Lead |
+| （无） | | | | |
 
 ## 待办（按优先级）
 - [ ] #9 ingest：运动记录补存距离（distance_m）——补 parse、表结构迁移、测试，然后 rebuild；运动列表和详情页会用到
@@ -30,6 +30,7 @@
 | 同步时重拉不完整的日子 | specs/ingest-refetch.md | #44 | 2026-12-20 |
 | 消耗口径修正、缺口统一、连续达成、月历、HRV 进度（PR A 后端） | specs/deficit-streak.md | #45 | 2026-12-20 |
 | 同上（PR B 界面与算法说明） | specs/deficit-streak.md | #47 | 2026-12-21 |
+| 体重趋势、每周速度、预计达成修正与手动体重管理（含诊断脚本 #53） | specs/weight-fix.md | #56 | 2026-12-21 |
 
 ## 已知问题 / 运维提醒
 - 已部署到 NAS：#44 #45 #47（2026-12-21）
@@ -37,9 +38,15 @@
 - 冒烟方式：分支 `src` + `smoke_check.py` 打包，用户手动传到 NAS 的 `/share/Container/garmin-recovery/smoke*/`，在容器终端里用 PYTHONPATH 加载分支代码、GARMIN_DB_PATH 指向正式库的 sqlite 副本运行（开发机连不到 NAS 的 TCP 端口）
 - Garmin 每分钟心率只保留约 4–5 个月，同步不能中断这么久，否则历史数据无法补回
 - 家人账号 12-02 的一条 Garmin 体重是误填：在 Garmin Connect 删除后，容器里运行 `garmin-recovery backfill u2 --days 20` 补拉（2026-12-19）
-- 手动体重的修改/删除：2026-12-19 决定暂不做，2026-12-21 用户改为要做（并入 specs/weight-fix.md）
-- 复查项：家人账号连续完整记录满 4 周后，用 `scripts/weight_check.py` 复查校准上限和基础代谢口径（weight-fix 开放问题 3、4；Garmin Connect 个人资料体重待用户核对）
+- 手动体重的修改/删除：2026-12-21 已做（#56），网页上只能改删手动记录；Garmin 来源的在 Garmin Connect 删除，超过 14 天的还需补拉一次
+- #56 待部署到 NAS；部署后人在手机上确认：最近称重列表与改删、改删后今日页/趋势页刷新、今日每日反馈、减重进度的称重速度参照和基础代谢提示
+- 体重诊断：`scripts/weight_check.py <账号名>`（容器里运行，自动复制正式库，只读）
+- 复查项：家人账号连续完整记录满 4 周后，用 `scripts/weight_check.py` 复查校准上限和基础代谢口径（weight-fix 开放问题 3、4）。冒烟时两个账号的 Garmin 基础代谢与公式都相差 ≥ 15%，更像口径系统性差异而非个人资料错误
+- 家人账号 12-09 的手动体重经确认是真实读数（次日水分回落），不要删
 - NAS 更新方式：拉镜像 → 删除 Docker 容器 → 用同一份 YAML 重建应用（Container Station 2.x，见 docs/deploy.md）
+
+## 纠正记录
+- 2026-12-21：Codex（PR 56）指出同步/补拉后新增的前端缓存（最近称重）没失效，与 PR 26、PR 47 同类（第 2 次以上）→ 升级为检查：app.js 统一用 `clearFoodCaches()`，并加静态回归测试 `test_recent_weights_cache_cleared_with_food_cache`。以后新增前端缓存时要并入统一失效函数
 
 ## 下一步要决定的事
 - （无）。2026-11-24 已决定：按项目分配机器，Codex 统一审查，不做多机接力
