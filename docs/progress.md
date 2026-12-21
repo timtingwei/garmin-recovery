@@ -32,7 +32,7 @@
 | 同上（PR B 界面与算法说明） | specs/deficit-streak.md | #47 | 2026-12-21 |
 
 ## 已知问题 / 运维提醒
-- **待部署**：#44 #45 #47 已合并、main 的镜像已构建，NAS 上还是旧版本；按下面的 NAS 更新方式拉取 latest 后上线（2026-12-21）
+- 已部署到 NAS：#44 #45 #47（2026-12-21）
 - 仓库已改为公开（2026-12-20），GitHub Actions 免费运行，不再受账单影响
 - 冒烟方式：分支 `src` + `smoke_check.py` 打包，用户手动传到 NAS 的 `/share/Container/garmin-recovery/smoke*/`，在容器终端里用 PYTHONPATH 加载分支代码、GARMIN_DB_PATH 指向正式库的 sqlite 副本运行（开发机连不到 NAS 的 TCP 端口）
 - Garmin 每分钟心率只保留约 4–5 个月，同步不能中断这么久，否则历史数据无法补回

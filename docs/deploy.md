@@ -103,6 +103,8 @@ garmin-recovery user add 你的用户名 --account me --admin
 
 数据在 `/share/Container/garmin-recovery`，重建容器不会丢失；网页账号、Garmin 登录都还在。
 
+> 创建时报 `pull access denied ... repository does not exist`：先检查 YAML 里的标签，必须是 `:latest`（没有拼错、冒号后没有空格），并确认第 1 步已经提取成功。阿里云仓库是私有的，创建应用时不会带上 Registry 的账号密码，本地找不到对应标签就会被拒绝。
+
 ### 回滚到旧版本
 把应用配置里的 `:latest` 改成某个 `sha-xxxxxxx` 标签（阿里云"镜像仓库 → garmin-recovery → 镜像版本"里能看到），重新创建。
 
