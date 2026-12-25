@@ -8,7 +8,8 @@
 ## 进行中
 | 功能 | 规格 | Issue / PR | 当前阶段 | 负责 |
 |---|---|---|---|---|
-| 缺口口径统一、达成锁定、预计达成计算过程 | specs/deficit-unify.md | 规格待审核 | Lead | 本机 jamie56 |
+| 缺口口径统一 PR A 后端 | specs/deficit-unify.md | #59 | stage:tests | 本机 jamie56 |
+| 缺口口径统一 PR B 界面 | specs/deficit-unify.md | #60 | 等 PR A 合并 | 本机 jamie56 |
 
 ## 待办（按优先级）
 - [ ] #9 ingest：运动记录补存距离（distance_m）——补 parse、表结构迁移、测试，然后 rebuild；运动列表和详情页会用到
@@ -50,5 +51,4 @@
 - 2026-12-21：Codex（PR 56）指出同步/补拉后新增的前端缓存（最近称重）没失效，与 PR 26、PR 47 同类（第 2 次以上）→ 升级为检查：app.js 统一用 `clearFoodCaches()`，并加静态回归测试 `test_recent_weights_cache_cleared_with_food_cache`。以后新增前端缓存时要并入统一失效函数
 
 ## 下一步要决定的事
-- deficit-unify 规格的 4 个开放问题（改判历史、同步时刻、基础代谢口径、待确认算不算进连续天数），见规格末尾
 - （无）。2026-11-24 已决定：按项目分配机器，Codex 统一审查，不做多机接力
