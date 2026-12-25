@@ -2,7 +2,9 @@
 
 公开接口（规格 0.4、1.5、2.1、2.2）：
 - garmin_recovery.metrics.energy：bmr_mifflin、day_fraction、adjusted_burn、
-  projected_burn（新签名）、daily_budget、deficit_met、streak、best_streak、walk_equivalent（不变）
+  streak、best_streak（接受 "pending"）、walk_equivalent；deficit-unify 起 projected_burn、
+  daily_budget、
+  deficit_met 被 projected_burn_today、budget、deficit 取代（见 tests/unifyworld.py）
 - /api/today：energy 新增 bmr_kcal、bmr_source、streak{current, yesterday_met, best}；
   recovery 新增 hrv_nights
 - GET /api/deficit/calendar?month=YYYY-MM
@@ -15,17 +17,20 @@
 - D−130 … D−1：步数 8000、活动消耗 500、Garmin bmr 1800（全天 2300）；每天一条 200 kcal 的运动
 - 今天 D：步数 3000、活动 100、Garmin bmr 900（f = 0.5）；今天没有运动
 - 默认没有称重 → bmr_source = garmin，过去 S' = 2300
-  → B = 2300、Ē = 200、E = 0、k = 1、r = 0.5：今天 N = max(2100, S − 0) = 2100（S ≤ 1000），
-    X = 200 + 0.5 × (0 − 200) = 100，P = 2200；额度 = 1650；每步消耗 = 500 ÷ 8000 = 0.0625
-  → 过去的日子 P = (2300 − 200) + 200 = 2300（与 r 无关）
+  → B = 2300、Ē = 200、E = 0、k = 1、r = 0.5；每步消耗 = 500 ÷ 8000 = 0.0625
+  → deficit-unify（docs/specs/deficit-unify.md 1.1、2）：今天 S' = 1000、M = 1800、f = 0.5，
+    Ā = 2300 − 1800 − 200 = 300，a = 100 → Ĉ = 1800 + 100 + 150 = 2050；
+    E ≤ Ē → 额度 round(2050 − 550)
+    = 1500（= 男性下限，不算触发）
+  → 过去的日子 C = k × S' = 2300（与 r 无关）
 - a_formula()：D−60 … D 每天称重 80 kg → F = 800 + 1093.75 − 180 + 5 = 1718.75，
-  过去 S' = 2218.75，今天 P = 2018.75 + 100 = 2118.75，bmr_kcal = 1719
+  过去 S' = 2218.75，今天 Ĉ = 1718.75 + 100 + 150 = 1968.75，bmr_kcal = 1719
 
 账号 B "family"（伦敦，FEMALE，1980 年生，165 cm，网页用户 bob）
 - D−130 … D−1：步数 6000、活动 300、Garmin bmr 1300；没有运动（Ē = E = 0）
 - 今天 D：步数 500、活动 20、Garmin bmr 100
 - D−60 … D−1 每天称重 60 kg → F = 600 + 1031.25 − 230 − 161 = 1240.25，过去 S' = 1540.25，
-  今天 P = 1540.25；bmr_source = formula，bmr_kcal = 1240
+  bmr_source = formula，bmr_kcal = 1240
 """
 
 from __future__ import annotations
@@ -57,12 +62,12 @@ TARGET_D = 550.0  # 0.5 kg/周
 # A
 A_S = 2300.0  # 过去日子的 S'（Garmin 口径）
 A_EBAR = 200.0
-A_P_TODAY = 2200.0
-A_BUDGET = 1650
+A_C_TODAY = 2050.0  # deficit-unify：今天的 Ĉ（原 P = 2200）
+A_BUDGET = 1500  # round(2050 − 550)（原 1650）
 A_PER_STEP = 0.0625
 A_F = 1718.75  # 称重 80 kg 时的公式基础代谢
 A_S_FORMULA = 500 + A_F  # 2218.75
-A_P_TODAY_FORMULA = A_S_FORMULA - A_EBAR + 100  # 2118.75
+A_C_TODAY_FORMULA = A_F + 100 + 0.5 * 300  # 1968.75（原 P = 2118.75）
 # B
 B_F = 1240.25
 B_S = 300 + B_F  # 1540.25
@@ -198,7 +203,7 @@ def calendar(c: TestClient, month: str | None = None) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- 连续达成 / 月历数据（A）
 
-# i（D − i）→ 摄入；A 过去日子 P = 2300，D = 550，0.7 × D = 385
+# i（D − i）→ 摄入；A 过去日子 C = 2300，D = 550，0.7 × D = 385
 STREAK_A: dict[int, float] = {
     1: 1700.0,   # 11-19 缺口 600 met
     2: 1750.0,   # 11-18 缺口 550 met（正好等于 D）
@@ -225,7 +230,7 @@ def setup_streak_a(w: StreakWorld) -> None:
     w.flag(w.a, [FLAGGED_A])
 
 
-# B：过去 P = 1540.25，目标 0.25 kg/周 → D = 275，0.7 × D = 192.5
+# B：过去 C = 1540.25，目标 0.25 kg/周 → D = 275，0.7 × D = 192.5
 STREAK_B: dict[int, float] = {1: 1200.0, 2: 1300.0, 3: 1200.0, 4: 1200.0}
 B_TARGET_D = 275.0
 

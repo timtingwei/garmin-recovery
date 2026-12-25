@@ -5,8 +5,10 @@
   α_t = 1 − (1 − α)^Δd，Δd = 与上一次称重相隔的天数（每天都称时 α_t = α）
 - calibration(intakes, burns, trend_kg, complete, min_days=14) -> (k, reason)：
   intakes/burns/complete 共 28 项，trend_kg 29 项（trend_kg[0] = 窗口开始前一天）
-- suggested_intake(avg_burn, k, weekly_rate_kg, sex) -> (kcal: int, floor_applied: bool)
-  sex 使用 profile 表里 Garmin 的取值 "MALE" / "FEMALE"
+- budget(burn, exercise, usual_exercise, k, weekly_rate_kg, eat_back_pct, sex)
+  -> (Q, Q₀, floor_applied)；sex 使用 profile 表里 Garmin 的取值 "MALE" / "FEMALE"
+  （docs/specs/deficit-unify.md 第 2 节取代了 suggested_intake；burn = 校准后全天消耗 C = k × 消耗，
+  下面的用例把原来的 k × avg_burn 直接作为 C 传入，运动为 0）
 """
 
 from __future__ import annotations
@@ -230,7 +232,13 @@ def test_calibration_incomplete_day_values_ignored() -> None:
     assert a[0] == pytest.approx(b[0], abs=1e-9)
 
 
-# ================================================================ suggested_intake
+# ================================================================ budget（原 suggested_intake）
+
+
+def Q(burn: float, rate: float, sex: str | None) -> tuple[int, bool]:
+    """deficit-unify：没有运动时 budget 的 (Q, floor_applied)。"""
+    q, _, floor = E().budget(burn, 0.0, 0.0, 1.0, rate, 50, sex)
+    return q, floor
 
 
 @pytest.mark.parametrize(
@@ -242,28 +250,26 @@ def test_calibration_incomplete_day_values_ignored() -> None:
         (3000.0, 1.0, 0.0, "MALE", 3000),
     ],
 )
-def test_suggested_intake_formula(
-    burn: float, k: float, rate: float, sex: str, expected: int
-) -> None:
-    kcal, floor = E().suggested_intake(burn, k, rate, sex)
+def test_budget_formula(burn: float, k: float, rate: float, sex: str, expected: int) -> None:
+    """deficit-unify 重写：budget 的 burn 已经是 C = k × 消耗。"""
+    kcal, floor = Q(k * burn, rate, sex)
     assert isinstance(kcal, int)
     assert abs(kcal - expected) <= 1
     assert floor is False
 
 
 @pytest.mark.parametrize(("sex", "floor_kcal"), [("FEMALE", 1200), ("MALE", 1500)])
-def test_suggested_intake_safety_floor(sex: str, floor_kcal: int) -> None:
+def test_budget_safety_floor(sex: str, floor_kcal: int) -> None:
     """低于安全下限时返回下限（女 1200 / 男 1500），并标记触发了下限。"""
-    kcal, floor = E().suggested_intake(1600.0, 1.0, 1.0, sex)  # 1600 − 1100 = 500
-    assert (kcal, floor) == (floor_kcal, True)
+    assert Q(1600.0, 1.0, sex) == (floor_kcal, True)  # 1600 − 1100 = 500
 
 
-def test_suggested_intake_floor_boundaries() -> None:
+def test_budget_floor_boundaries() -> None:
     # 女：1750 − 550 = 1200，正好等于下限：不算触发
-    assert E().suggested_intake(1750.0, 1.0, 0.5, "FEMALE") == (1200, False)
+    assert Q(1750.0, 0.5, "FEMALE") == (1200, False)
     # 男：1300 + 550 = 1850 → 1300 > 1200（女的下限）但 < 1500
-    assert E().suggested_intake(1850.0, 1.0, 0.5, "MALE") == (1500, True)
-    assert E().suggested_intake(1850.0, 1.0, 0.5, "FEMALE") == (1300, False)
+    assert Q(1850.0, 0.5, "MALE") == (1500, True)
+    assert Q(1850.0, 0.5, "FEMALE") == (1300, False)
 
 
 # ================================================================ docstring
@@ -280,7 +286,8 @@ def _public_functions() -> list[Any]:
 
 def test_energy_public_functions_exist() -> None:
     names = {f.__name__ for f in _public_functions()}
-    assert {"ema", "calibration", "suggested_intake"} <= names
+    assert {"ema", "calibration", "budget", "deficit", "projected_burn_today"} <= names
+    assert "suggested_intake" not in names  # deficit-unify：已删除
 
 
 def test_energy_docstrings_document_formulas() -> None:
@@ -291,8 +298,7 @@ def test_energy_docstrings_document_formulas() -> None:
         assert "=" in doc, f"{f.__name__}: docstring should contain a formula"
     assert any(s in (inspect.getdoc(E().ema) or "") for s in ("α", "alpha"))
     assert "7700" in (inspect.getdoc(E().calibration) or "").replace(",", "")
-    doc = (inspect.getdoc(E().suggested_intake) or "").replace(",", "")
-    assert "7700" in doc
+    doc = (inspect.getdoc(E().budget) or "").replace(",", "")
     assert "1200" in doc and "1500" in doc
 
 
@@ -300,17 +306,17 @@ def test_energy_docstrings_document_formulas() -> None:
     ("sex", "floor_kcal"),
     [("female", 1200), ("Female", 1200), ("male", 1500), (None, 1500), ("UNKNOWN", 1500)],
 )
-def test_suggested_intake_floor_by_sex_case_insensitive(sex: str | None, floor_kcal: int) -> None:
+def test_budget_floor_by_sex_case_insensitive(sex: str | None, floor_kcal: int) -> None:
     """决议 3：不区分大小写；FEMALE 用 1200，其他（MALE、None、未知）用 1500。"""
-    assert E().suggested_intake(1600.0, 1.0, 1.0, sex) == (floor_kcal, True)
+    assert Q(1600.0, 1.0, sex) == (floor_kcal, True)
 
 
 @pytest.mark.parametrize("sex", ["MALE", None, "unknown"])
-def test_suggested_intake_equal_to_1500_floor_not_applied(sex: str | None) -> None:
+def test_budget_equal_to_1500_floor_not_applied(sex: str | None) -> None:
     """决议 3：结果正好等于下限时 floor_applied = False（2050 − 550 = 1500）。"""
-    assert E().suggested_intake(2050.0, 1.0, 0.5, sex) == (1500, False)
+    assert Q(2050.0, 0.5, sex) == (1500, False)
 
 
-def test_suggested_intake_none_sex_between_floors() -> None:
+def test_budget_none_sex_between_floors() -> None:
     """None 用 1500：1300 低于 1500 → 触发。"""
-    assert E().suggested_intake(1850.0, 1.0, 0.5, None) == (1500, True)
+    assert Q(1850.0, 0.5, None) == (1500, True)

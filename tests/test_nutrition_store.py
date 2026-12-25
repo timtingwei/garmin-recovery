@@ -2,7 +2,9 @@
 
 接口约定见 tests/nutritionworld.py。存储层不检查"7 天内"（由 API 层返回 422）。
 EnergyDay 字段：intake_kcal, burn_kcal, suggested_kcal, remaining_kcal, deficit_kcal, ratio,
-status, floor_applied, complete, meals。WeightPoint 字段：day, weight_kg, trend_kg。
+status, floor_applied, complete, meals。deficit-unify 起 deficit_kcal = 统一缺口（C − 摄入，
+正数 = 缺口，
+记录不完整的过去日子也给出数值）。WeightPoint 字段：day, weight_kg, trend_kg。
 """
 
 from __future__ import annotations
@@ -200,11 +202,12 @@ def test_goal_default_and_set(world: World, ns: Any) -> None:
 
 
 def test_energy_day_no_logs(world: World) -> None:
-    """没有任何饮食记录：intake = 0、complete = false。"""
+    """没有任何饮食记录：intake = 0、complete = false。
+    deficit-unify 重写：deficit_kcal 与 deficit_today 合并为同一个统一缺口（原决议 7：null）。"""
     e = energy(world)
     assert e.intake_kcal == 0
     assert e.complete is False
-    assert e.deficit_kcal is None  # 决议 7
+    assert e.deficit_kcal == e.deficit_today
     assert set(e.meals) == set(MEALS)
     assert all(e.meals[m] == {"kcal": 0, "count": 0} for m in MEALS)  # 决议 8
     assert e.burn_kcal == 2000
@@ -214,9 +217,8 @@ def test_energy_day_no_logs(world: World) -> None:
 def test_energy_day_basic_fields(world: World, ns: Any) -> None:
     """A：消耗固定 2500，k = 1（没有校准数据），默认每周 0.5 kg → 建议 1950。用昨天（Y）。
 
-    deficit-health 决议 1：吃回对所有日子生效，Y 有 600 kcal 运动；只检查原有字段（吃回见
-    tests/test_deficit_a.py）。deficit-streak 重写：吃回比例改为 100（原来是 0）——新公式下过去
-    的日子 P = k × (S − E) + Ē + r × (E − Ē)，r = 1 时 P = S = 2500，额度仍是 1950。"""
+    Y 有 600 kcal 运动；吃回比例 100 → 额度 = round(C − D) = 1950（C = S' = 2500）。
+    deficit-unify 重写：deficit_kcal = 统一缺口 = C − 摄入 = 2500 − 1100（原 摄入 − 消耗）。"""
     a = world.a.id
     set_burn(world.store, a, days_back(60), 2500)
     ns.set_goal(a, None, 0.5, eat_back_pct=100)
@@ -227,7 +229,7 @@ def test_energy_day_basic_fields(world: World, ns: Any) -> None:
     assert e.burn_kcal == 2500
     assert abs(e.suggested_kcal - 1950) <= 1
     assert e.remaining_kcal == pytest.approx(e.suggested_kcal - 1100)
-    assert e.deficit_kcal == pytest.approx(1100 - 2500)
+    assert e.deficit_kcal == pytest.approx(2500 - 1100)
     assert e.ratio == pytest.approx(1100 / e.suggested_kcal, abs=0.01)
     assert e.status == "under"
     assert e.floor_applied is False
@@ -281,30 +283,32 @@ def test_energy_day_floor_for_female(world: World, ns: Any) -> None:
 def test_energy_day_avg_burn_ignores_missing_days(world: World) -> None:
     """B 只有 10 天消耗数据：14 天平均只算有数据的天，缺失不当成 0。决议 2：窗口 D−14 … D−1。
 
-    deficit-streak 重写：平均消耗只在"今天"的公式里用（过去的日子 P = k × (S − E) + X），所以按
-    today=D 计算，并把 B 今天的数据改成上午的部分数据（S 很小，N = B − Ē）。
-    B 的 S' = 活动 700 + Garmin bmr 1500 = 2200（D−9 … D−1），Ē = (777 + 999) ÷ 9，E = 0，
-    r = 0.5 → P = 2200 − Ē + Ē ÷ 2 ≈ 2101.33 → 额度 1551。若缺失当 0：B ≈ 1414 → 额度只有下限。"""
+    deficit-unify 重写：平时数据只在"今天"的 Ĉ 里用（Ā，平时非运动活动消耗），按 today=D 计算，
+    B 今天改成上午的部分数据：M = b_ref = 1500，Garmin bmr 300 → f = 0.2，S' = 100 + 300 = 400，
+    E = 0 → a = 100。B 的 D−9 … D−1：S' = 2200，非运动活动 = max(0, 2200 − 1500 − E)：
+    D−1（E = 777）、D−2（E = 999）为 0，其余 7 天 700 → Ā = 4900 ÷ 9（缺失当 0 会是 4900 ÷ 14）。
+    Ĉ = 1500 + 100 + 0.8 × Ā；Ē = 1776 ÷ 9 > E → 额度 round(Ĉ − 550)。"""
     b = world.b.id
     world.store.upsert(b, [StatsRow(D, 70, 40, 80, 10, 1000, 400, 100, 300)])
-    ebar = (777 + 999) / 9
+    abar = 4900 / 9
+    c = 1500 + 100 + 0.8 * abar
     e = report_energy().energy_day(world.store, b, D, today=D)
-    assert e.projected_burn == pytest.approx(2200 - ebar / 2)
-    assert e.suggested_kcal == round(2200 - ebar / 2 - 550)
+    assert e.projected_burn == pytest.approx(c)
+    assert e.suggested_kcal == round(c - 550)
     assert e.floor_applied is False
 
 
 def test_energy_day_avg_burn_window_is_previous_14_days(world: World, ns: Any) -> None:
-    """决议 2：14 天平均消耗 = D−14 … D−1，不含当天，也不含 D−15。
-    D−14 … D−1 为 2500，D−15 为 9000：正确口径 1950；含 D−15 的口径 ≈ 2414。
-    deficit-health 决议 1：Y 有运动会带来吃回，这里把吃回比例设为 0 只检查消耗窗口。
+    """决议 2：14 天平均 = D−14 … D−1，不含当天，也不含 D−15。
 
-    deficit-streak 重写：平均消耗 B 只在"今天"的公式里用，所以按 today=D / today=Y 计算；
-    r = 0 时 P = k × max(B − Ē, S − E) + Ē，N = B − Ē 时 P = B。D 改成上午的部分数据（S 很小）；
-    Y 当"今天"时 S − E = 2500 − 600 < B − Ē，同样 P = B。
-    9000 的日子 Garmin bmr 保持 1900（多出的放进活动消耗）：否则 b_ref 变成 8400，D−14 … D−7 的
-    完整度 f ≈ 0.23 < 0.9，会被判为没有消耗数据（规格 0.3），测不到窗口
-    （PR #45 Implementer 指出）。"""
+    deficit-unify 重写：平时数据只在"今天"的 Ĉ 里用（Ā），按 today=D 计算。D−60 … D−15 全天 9000
+    （Garmin bmr 保持 1900，多出的放进活动消耗，见下），D−14 … D−1 为 2500（活动 600）；D 改成上午的
+    部分数据：M = 1900，f = 300 ÷ 1900，S' = 100 + 300 = 400，E = 0 → a = 100。
+    窗口内非运动活动 = max(0, 2500 − 1900 − E)：D−1（E = 600）、D−4（E = 850）为 0，D−2（E = 250）
+    为 350，其余 11 天 600 → Ā = 6950 ÷ 14；
+    含 D−15（7100）的口径会大得多。E = 0 < Ē → 额度 round(Ĉ − 550)。
+    9000 的日子 Garmin bmr 保持 1900：否则 b_ref 变成 8400，D−14 … D−7 的完整度 f ≈ 0.23 < 0.9，
+    会被判为没有消耗数据（规格 0.3），测不到窗口（PR #45 Implementer 指出）。"""
     a = world.a.id
     ns.set_goal(a, None, 0.5, eat_back_pct=0)
     world.store.upsert(
@@ -312,13 +316,16 @@ def test_energy_day_avg_burn_window_is_previous_14_days(world: World, ns: Any) -
     )
     set_burn(world.store, a, days_back(14, D - timedelta(days=1)), 2500)
     world.store.upsert(a, [StatsRow(D, 55, 30, 90, 20, 2000, 400, 100, 300)])
+    abar = 6950 / 14
+    c = 1900 + 100 + (1 - 300 / 1900) * abar
     e = report_energy().energy_day(world.store, a, D, today=D)
-    assert abs(e.suggested_kcal - 1950) <= 1
-    e_y = report_energy().energy_day(world.store, a, Y, today=Y)  # 窗口 D−15 … D−2：含一天 9000
-    assert abs(e_y.suggested_kcal - round((13 * 2500 + 9000) / 14 - 550)) <= 1
+    assert e.projected_burn == pytest.approx(c)
+    assert abs(e.suggested_kcal - round(c - 550)) <= 1
 
 
 def test_energy_day_incomplete_flag(world: World, ns: Any) -> None:
+    """deficit-unify 重写：记录不完整的过去日子 deficit_kcal 仍给出统一缺口（原决议 7：null），
+    只是不计入达成和平均。"""
     a = world.a.id
     ns.add_log(a, Y, "lunch", "x", 500)
     assert energy(world, Y).complete is True
@@ -326,7 +333,7 @@ def test_energy_day_incomplete_flag(world: World, ns: Any) -> None:
     e = energy(world, Y)
     assert e.complete is False
     assert e.intake_kcal == pytest.approx(500)  # 摄入照常显示
-    assert e.deficit_kcal is None  # 决议 7
+    assert e.deficit_kcal == pytest.approx(e.projected_burn - 500)
     ns.set_incomplete(a, Y, False)
     assert energy(world, Y).complete is True
 

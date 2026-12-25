@@ -54,11 +54,10 @@ def world() -> World:
     return w
 
 
-# deficit-streak 重写：今日可吃额度 = round(P − D)。A 今天 S = 2500（f = 1）、E = 0，
-# Ē = (600 + 250 + 300 + 550) ÷ 14，r = 0.5 → P = max(2500 − Ē, 2500) + Ē ÷ 2 ≈ 2560.71
-A_EBAR = 1700 / 14
-A_P = 2500 + A_EBAR / 2
-A_BUDGET = round(A_P - 550)  # 2011（原来的建议摄入是 1950）
+# deficit-unify 重写：A 今天 S' = 2500（f = 1）≥ M + E（M = 1900，E = 0）→ Ĉ = S' = 2500；
+# E = 0 < Ē → 额度 = round(Ĉ − D) = 1950（deficit-streak 的 P ≈ 2560.71、额度 2011 已被取代）
+A_P = 2500.0
+A_BUDGET = round(A_P - 550)  # 1950
 
 
 def food(c: Any, day: date | None = None) -> dict[str, Any]:
@@ -315,21 +314,23 @@ def test_unknown_ids_404(world: World) -> None:
 
 
 def test_incomplete_toggle(world: World) -> None:
-    """用昨天（Y）测试：今天按决议 5 总是不完整。不完整时 deficit_kcal 为 null（决议 7）。"""
+    """用昨天（Y）测试：今天按决议 5 总是不完整。
+    deficit-unify 重写：deficit_kcal = 统一缺口 C − 摄入 = 2500 − 800（原 摄入 − 消耗）；
+    不完整时仍给出数值（原决议 7：null）。"""
     c = world.alice()
     post_log(c, day=Y.isoformat(), name="x", kcal=800)
     e = energy_json(world, c, Y)
     assert e["complete"] is True
-    assert e["deficit_kcal"] == pytest.approx(800 - 2500)
+    assert e["deficit_kcal"] == pytest.approx(2500 - 800)
     assert c.put(f"/api/food/day/{Y.isoformat()}", json={"incomplete": True}).status_code == 200
     body = food(c, Y)
     assert body["incomplete"] is True
     assert body["energy"]["complete"] is False
     assert body["energy"]["intake_kcal"] == pytest.approx(800)
-    assert body["energy"]["deficit_kcal"] is None
+    assert body["energy"]["deficit_kcal"] == pytest.approx(2500 - 800)
     e = energy_json(world, c, Y)
     assert e["complete"] is False
-    assert e["deficit_kcal"] is None
+    assert e["deficit_kcal"] == pytest.approx(2500 - 800)
     assert c.put(f"/api/food/day/{Y.isoformat()}", json={"incomplete": False}).status_code == 200
     assert food(c, Y)["incomplete"] is False
     assert energy_json(world, c, Y)["complete"] is True
@@ -450,6 +451,8 @@ def test_trends_kcal_values_and_summary(world: World) -> None:
     决议 4：avg_burn = 区间内所有有消耗数据的天（含不完整天）。
     决议 5：今天 complete = false，不计入 avg_intake / avg_deficit / theoretical_kg / missing_days。
     决议 11：漏记天有记录时 intake = 记录合计，没有任何记录时为 null。
+    deficit-unify 重写：value = 统一缺口 = k × S' − 摄入（正数 = 缺口；这里 k = 1），
+    avg_deficit、theoretical_kg = Σ缺口 ÷ 7700 同号（原 摄入 − 消耗）。
     """
     a = world.a.id
     ns = nutrition_store(world.store)
@@ -475,14 +478,14 @@ def test_trends_kcal_values_and_summary(world: World) -> None:
         assert p["complete"] is (i in complete), i
         if i in complete:
             assert p["intake"] == pytest.approx(intakes[i])
-            assert p["value"] == pytest.approx(intakes[i] - burns[i])
+            assert p["value"] == pytest.approx(burns[i] - intakes[i])
         else:
             assert p["value"] is None
     assert pts[D]["intake"] == pytest.approx(1500)  # 今天有记录：显示合计
     assert pts[D - timedelta(days=5)]["intake"] == pytest.approx(1800)  # 没记全：显示记录合计
     assert pts[D - timedelta(days=4)]["intake"] is None  # 没有任何记录
     s = body["summary"]
-    deficits = [intakes[i] - burns[i] for i in complete]
+    deficits = [burns[i] - intakes[i] for i in complete]
     assert s["missing_days"] == 2
     assert s["avg_intake"] == pytest.approx(sum(intakes[i] for i in complete) / 4, abs=0.051)
     assert s["avg_burn"] == pytest.approx(sum(burns.values()) / 7, abs=0.2)
@@ -503,8 +506,9 @@ def test_trends_kcal_today_never_complete(world: World) -> None:
     assert today["value"] is None
     s = body["summary"]
     assert s["avg_intake"] == pytest.approx(2000, abs=0.051)
-    assert s["avg_deficit"] == pytest.approx(-500, abs=0.051)
-    assert s["theoretical_kg"] == pytest.approx(-500 / KCAL_PER_KG, abs=0.006)
+    # deficit-unify 重写：统一缺口 = 2500 − 2000（正数 = 缺口，原 −500）
+    assert s["avg_deficit"] == pytest.approx(500, abs=0.051)
+    assert s["theoretical_kg"] == pytest.approx(500 / KCAL_PER_KG, abs=0.006)
     assert s["missing_days"] == 5  # D−6 … D−2
 
 
@@ -703,11 +707,13 @@ def test_energy_meals_structure(world: World) -> None:
         assert meals["dinner"] == {"kcal": 0, "count": 0}
 
 
-def test_deficit_null_when_no_logs(world: World) -> None:
-    """决议 7：没有记录（不完整）的天 deficit_kcal 为 null。"""
+def test_deficit_fields_equal_when_no_logs(world: World) -> None:
+    """没有记录（不完整）的天：complete = false。
+    deficit-unify 重写：deficit_kcal 与 deficit_today 是同一个统一缺口（原决议 7：
+    deficit_kcal 为 null）。"""
     e = energy_json(world, world.alice(), Y)
     assert e["complete"] is False
-    assert e["deficit_kcal"] is None
+    assert e["deficit_kcal"] == e["deficit_today"]
 
 
 @pytest.mark.parametrize(

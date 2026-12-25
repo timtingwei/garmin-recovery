@@ -1,8 +1,8 @@
 """deficit-health PR A 测试用的虚构数据集和参考实现（docs/specs/deficit-health.md「PR A」）。
 
 接口依据「PR A 实现约定（2026-11-22）」：
-- metrics.energy：target_deficit、suggested_intake(…, extra_exercise_kcal=, eat_back_pct=)、
-  projected_burn、walk_equivalent、eta_days
+- metrics.energy：target_deficit、walk_equivalent、eta_days（suggested_intake、projected_burn 已被
+  deficit-unify 删除）
 - report.energy：EnergyDay 新字段、weight_progress(store, account_id, today)、
   eta_trend(store, account_id, start, end)
 - NutritionStore.get_goal / set_goal(…, eat_back_pct=None)
@@ -19,13 +19,14 @@
   D−15 一条 5000（超出窗口）；今天三条：本地 07:00（UTC 前一天 23:00）300、18:00 200、
   一条 kcal 为空
   → B = 2500，Ē = 1300 ÷ 13 = 100，E = 500，E − Ē = 400，每步消耗 = 7800 ÷ 104000 = 0.075
-  → deficit-streak 1.2：今天 P = max(2400, S − 500) + 100 + 0.5 × 400 = 2700，额度 2150
+  → deficit-unify 1.1 / 2：今天 Ĉ = 1900 + 0 + (800 ÷ 1900) × 6600 ÷ 13 + 500 ≈ 2613.77，
+    额度 round(Ĉ − 550 − 0.5 × 400) = 1864（见 tests/unifyworld.py）
 - 没有饮食记录时校准系数 k = 1
 
 账号 B "family"（伦敦，FEMALE，网页用户 bob）
 - daily_stats：D−130 … D−1 消耗 2000、步数 5000、活动 450；今天 500；资料没有身高
 - 运动：今天一条和 A 同 ID 的 "x-today-1"（900 kcal）；过去没有运动
-  → B = 2000，Ē = 0，E = 900，每步消耗 0.09；今天 P = 2000 + 0.5 × 900 = 2450
+  → B = 2000，Ē = 0，E = 900，每步消耗 0.09；今天 Ĉ = 1550 + (1100 ÷ 1550) × 450 + 900 ≈ 2769.35
 """
 
 from __future__ import annotations

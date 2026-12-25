@@ -19,6 +19,11 @@ projected_burn 的纯函数用例按新签名移到 tests/test_deficit_streak_me
 docs/specs/weight-fix.md 6.1 把预计天数的"30 天等权平均缺口"改为半衰期 7 天的加权平均
 （2026-12-21）：标注「weight-fix 重写」的用例改用 deficitworld.ref_avg / ref_days（加权）的期望值，
 原测试意图（窗口、排除项、比昨天的方向等）不变。
+
+docs/specs/deficit-unify.md 统一了缺口口径（2026-12-25）：今天 Ĉ = k × (M + a + (1 − f) × Ā + E)，
+过去 C = k × S'，额度 Q₀ = round(C − D − (1 − r) × k × X⁺)，吃回只作用在多做的运动上；
+suggested_intake 被删除。标注「deficit-unify 重写」的用例按新公式重新计算期望值（参考值见
+tests/unifyworld.py 的 DW_*），原测试意图不变；新公式本身的用例见 tests/test_deficit_unify_*.py。
 """
 
 from __future__ import annotations
@@ -35,12 +40,9 @@ import pytest
 from deficitworld import (
     A_B,
     A_BURN_TODAY,
-    A_E,
-    A_EBAR,
     A_NO_BURN_DAY,
     A_PER_STEP,
     A_X,
-    B_B,
     B_BURN_TODAY,
     B_E,
     B_PER_STEP,
@@ -61,6 +63,7 @@ from deficitworld import (
     stats,
 )
 from nutritionworld import energy_json, energy_mod, g, nutrition_store, report_energy
+from unifyworld import DW_ABAR, DW_B_C_TODAY, DW_B_Q0_TODAY, DW_C_TODAY, DW_Q0_TODAY
 from webworld import TZ_A, D, window
 
 from garmin_recovery.storage.db import Store
@@ -131,67 +134,17 @@ def test_target_deficit(rate: float, expected: float) -> None:
     assert E().target_deficit(rate) == pytest.approx(expected)
 
 
-# ================================================================ suggested_intake 新参数
+# ======================================================== 吃回（原 suggested_intake 新参数）
+# deficit-unify 删除了 suggested_intake；吃回改为只作用在多做的运动上（第 2 节），见 budget。
 
 
 @pytest.mark.parametrize(("pct", "bonus"), [(0, 0), (25, 100), (50, 200), (75, 300), (100, 400)])
-def test_suggested_intake_eat_back(pct: int, bonus: int) -> None:
-    """验收：吃回比例 0 / 50 / 100 → 0 / X/2 / X 的加成（X = 400）。"""
-    kcal, floor = E().suggested_intake(
-        2500.0, 1.0, 0.5, "MALE", extra_exercise_kcal=400.0, eat_back_pct=pct
-    )
-    assert isinstance(kcal, int)
-    assert (kcal, floor) == (1950 + bonus, False)
-
-
-@pytest.mark.parametrize(
-    ("burn", "k", "rate", "sex"),
-    [(2500.0, 1.0, 0.5, "MALE"), (2400.0, 1.1, 0.25, "FEMALE"), (1600.0, 1.0, 1.0, "FEMALE"),
-     (2050.0, 1.0, 0.5, None), (1850.0, 1.0, 0.5, "MALE")],
-)  # fmt: skip
-def test_suggested_intake_defaults_keep_old_behavior(
-    burn: float, k: float, rate: float, sex: str | None
-) -> None:
-    """新关键字参数的默认值保持旧行为；只给 X 不给比例（默认 0）也没有加成。"""
-    old = E().suggested_intake(burn, k, rate, sex)
-    assert E().suggested_intake(burn, k, rate, sex, extra_exercise_kcal=0.0, eat_back_pct=0) == old
-    assert E().suggested_intake(burn, k, rate, sex, extra_exercise_kcal=500.0) == old
-    assert E().suggested_intake(burn, k, rate, sex, eat_back_pct=100) == old
-
-
-def test_suggested_intake_new_params_keyword_only() -> None:
-    params = inspect.signature(E().suggested_intake).parameters
-    for name, default in (("extra_exercise_kcal", 0.0), ("eat_back_pct", 0)):
-        assert params[name].kind is inspect.Parameter.KEYWORD_ONLY
-        assert params[name].default == default
-
-
-def test_suggested_intake_eat_back_rounding_with_k() -> None:
-    """round(k × B − D + 比例 × X)：0.9 × 2333 − 550 + 0.5 × 333 = 1716.2 → 1716。"""
-    assert E().suggested_intake(
-        2333.0, 0.9, 0.5, "MALE", extra_exercise_kcal=333.0, eat_back_pct=50
-    ) == (1716, False)
-    # 1.1 × 2400 − 275 + 0.75 × 250 = 2552.5 → 2552 或 2553 都算对（只要求整数四舍五入）
-    kcal, _ = E().suggested_intake(
-        2400.0, 1.1, 0.25, "FEMALE", extra_exercise_kcal=250.0, eat_back_pct=75
-    )
-    assert kcal in (2552, 2553)
-
-
-def test_suggested_intake_floor_after_eat_back() -> None:
-    """安全下限仍然生效，并且在加上吃回之后再兜底。"""
-    # 1600 − 1100 + 200 = 700 < 1200
-    assert E().suggested_intake(
-        1600.0, 1.0, 1.0, "FEMALE", extra_exercise_kcal=200.0, eat_back_pct=100
-    ) == (1200, True)
-    assert E().suggested_intake(
-        1600.0, 1.0, 1.0, "MALE", extra_exercise_kcal=200.0, eat_back_pct=100
-    ) == (1500, True)
-    # 1700 − 550 = 1150 本来触发下限；吃回 100 → 1250，不再触发
-    assert E().suggested_intake(1700.0, 1.0, 0.5, "FEMALE") == (1200, True)
-    assert E().suggested_intake(
-        1700.0, 1.0, 0.5, "FEMALE", extra_exercise_kcal=100.0, eat_back_pct=100
-    ) == (1250, False)
+def test_budget_eat_back(pct: int, bonus: int) -> None:
+    """deficit-unify 重写：C = 2500（已含当天运动 E = 400，Ē = 0）→
+    Q₀ = round(2500 − 550 − (1 − r) × 400) = 1550 + r × 400。"""
+    q, q0, floor = E().budget(2500.0, 400.0, 0.0, 1.0, 0.5, pct, "MALE")
+    assert isinstance(q0, int)
+    assert (q, q0, floor) == (1550 + bonus, 1550 + bonus, False)
 
 
 # ================================================================ projected_burn
@@ -265,7 +218,7 @@ def test_eta_days(
 
 def test_new_functions_document_formulas() -> None:
     """AGENTS.md：指标算法在 docstring 写明公式。"""
-    for name in ("target_deficit", "projected_burn", "walk_equivalent", "eta_days"):
+    for name in ("target_deficit", "projected_burn_today", "walk_equivalent", "eta_days"):
         doc = inspect.getdoc(getattr(E(), name)) or ""
         assert "=" in doc and len(doc) >= 20, name
     assert "7700" in (inspect.getdoc(E().target_deficit) or "").replace(",", "")
@@ -289,8 +242,9 @@ def test_today_energy_formulas(dw: DeficitWorld) -> None:
     - 运动按本地日期汇总（上海 07:00 的运动属于今天），kcal 为空当 0
     - 每步消耗跳过步数为空的 D−10，不含今天和 D−15
 
-    deficit-streak 重写：P = k × max(B − Ē, S − E) + Ē + r × (E − Ē) = 2400 + 100 + 200 = 2700；
-    额度 = round(2700 − 550) = 2150；步行建议按"超出"（还可以吃 = 2150 − 2600 = −450）计算。
+    deficit-unify 重写：Ĉ = M + a + (1 − f) × Ā + E = 1900 + 0 + (800 ÷ 1900) × 6600 ÷ 13 + 500
+    ≈ 2613.77（a = max(0, 1200 − 1100 − 500) = 0）；Q₀ = round(Ĉ − 550 − 0.5 × 400) = 1864；
+    吃回 = 0.5 × 400；步行建议按"超出"（还可以吃 = 1864 − 2600 = −736）计算。
     """
     c = dw.alice()
     dw.ns.add_log(dw.a, D, "lunch", "x", 2600.0)
@@ -299,49 +253,48 @@ def test_today_energy_formulas(dw: DeficitWorld) -> None:
     assert e["target_deficit"] == pytest.approx(TARGET_D)
     assert e["extra_exercise_kcal"] == pytest.approx(A_X)  # E − Ē
     assert e["eat_back_kcal"] == pytest.approx(A_X / 2)
-    assert e["suggested_kcal"] == 2150  # round(2700 − 550)
+    assert e["suggested_kcal"] == DW_Q0_TODAY
     assert e["floor_applied"] is False
-    p = A_B - A_EBAR + A_EBAR + 0.5 * (A_E - A_EBAR)  # 2700（S − E = 1200 − 500 < 2400）
-    assert e["projected_burn"] == pytest.approx(p)
-    assert e["deficit_today"] == pytest.approx(p - 2600)  # 100
-    assert e["remaining_deficit"] == pytest.approx(TARGET_D - 100)  # 450
-    assert (e["steps_equiv"], e["walk_minutes"]) == steps_for(450, A_PER_STEP)  # (6000, 60)
+    assert e["projected_burn"] == pytest.approx(DW_C_TODAY)
+    assert e["deficit_today"] == pytest.approx(DW_C_TODAY - 2600)  # ≈ 13.77
+    assert e["remaining_deficit"] == pytest.approx(TARGET_D - (DW_C_TODAY - 2600))
+    assert (e["steps_equiv"], e["walk_minutes"]) == steps_for(2600 - DW_Q0_TODAY, A_PER_STEP)
     # 原有字段含义不变
     assert e["intake_kcal"] == pytest.approx(2600)
     assert e["burn_kcal"] == A_BURN_TODAY
-    assert e["remaining_kcal"] == pytest.approx(2150 - 2600)
+    assert e["remaining_kcal"] == pytest.approx(DW_Q0_TODAY - 2600)
 
 
 def test_today_no_intake_remaining_zero(dw: DeficitWorld) -> None:
-    """还差 = max(0, D − 今日缺口)：什么都没吃时缺口 2700 > 550 → 还差 0、0 步。
-    deficit-streak 重写：P = 2700（原 2900）。"""
+    """还差 = max(0, D − 今日缺口)：什么都没吃时缺口 Ĉ ≈ 2613.77 > 550 → 还差 0、0 步。
+    deficit-unify 重写：缺口 = Ĉ（原 P = 2700）。"""
     e = energy_json(dw, dw.alice())
     assert e["intake_kcal"] == 0
-    assert e["deficit_today"] == pytest.approx(2700)
+    assert e["deficit_today"] == pytest.approx(DW_C_TODAY)
     assert e["remaining_deficit"] == pytest.approx(0)
     assert (e["steps_equiv"], e["walk_minutes"]) == (0, 0)
 
 
 def test_today_deficit_negative_when_over_eating(dw: DeficitWorld) -> None:
-    """deficit-streak 重写：P = 2700；步行建议按超出 = 3500 − 2150 = 1350 计算。"""
+    """deficit-unify 重写：缺口 = Ĉ − 3500；步行建议按超出 = 3500 − 1864 = 1636 计算。"""
     dw.ns.add_log(dw.a, D, "dinner", "feast", 3500.0)
     e = energy_json(dw, dw.alice())
-    assert e["deficit_today"] == pytest.approx(2700 - 3500)
-    assert e["remaining_deficit"] == pytest.approx(550 + 800)
-    assert e["remaining_kcal"] == pytest.approx(2150 - 3500)
-    assert (e["steps_equiv"], e["walk_minutes"]) == (18000, 180)
+    assert e["deficit_today"] == pytest.approx(DW_C_TODAY - 3500)
+    assert e["remaining_deficit"] == pytest.approx(TARGET_D - (DW_C_TODAY - 3500))
+    assert e["remaining_kcal"] == pytest.approx(DW_Q0_TODAY - 3500)
+    assert (e["steps_equiv"], e["walk_minutes"]) == steps_for(1636, A_PER_STEP)  # (21814, 219)
 
 
 def test_today_actual_burn_used_when_larger(dw: DeficitWorld) -> None:
     """验收：截至目前的消耗大于估算时用实际值。
 
-    deficit-streak 重写：今天活动 2000、Garmin bmr 1900（f = 1）→ S = 3900；
-    N = max(2400, 3900 − 500) = 3400，P = 3400 + 300 = 3700，额度 3150。"""
+    deficit-unify 重写：今天活动 2000、Garmin bmr 1900（f = 1）→ S' = 3900 ≥ M + E →
+    Ĉ = k × S' = 3900；Q₀ = round(3900 − 550 − 0.5 × 400) = 3150。"""
     dw.store.upsert(dw.a, [stats(D, 3900, steps=20000, active=2000)])
     dw.ns.add_log(dw.a, D, "lunch", "x", 2700.0)
     e = energy_json(dw, dw.alice())
-    assert e["projected_burn"] == pytest.approx(3700)
-    assert e["deficit_today"] == pytest.approx(1000)
+    assert e["projected_burn"] == pytest.approx(3900)
+    assert e["deficit_today"] == pytest.approx(1200)
     assert e["remaining_deficit"] == pytest.approx(0)
     assert e["suggested_kcal"] == 3150
     assert (e["steps_equiv"], e["walk_minutes"]) == (0, 0)  # 没有超出
@@ -350,65 +303,64 @@ def test_today_actual_burn_used_when_larger(dw: DeficitWorld) -> None:
 
 
 def test_today_without_stats_uses_estimate() -> None:
-    """今天还没有 daily_stats：S 为 None，N 只用 B − Ē。
-    deficit-streak 重写：P = 2500 + 0 + 0.5 × 500 = 2750。"""
+    """今天还没有 daily_stats：S' 为 None。
+    deficit-unify 重写（1.1）：Ĉ = k × (M + Ā + E) = 1900 + 600 + 500 = 3000
+    （M = b_ref = 1900，过去 S' = 2500、没有运动 → Ā = 600）。"""
     w = DeficitWorld(energy=False)
     rows = [stats(ago(i), 2500) for i in range(1, 30)] + [act("t", D, TZ_A, 8, 500)]
     w.store.upsert(w.a, rows)
     e = energy_json(w, w.alice())
-    assert e["projected_burn"] == pytest.approx(2750)
+    assert e["projected_burn"] == pytest.approx(3000)
     assert e["extra_exercise_kcal"] == pytest.approx(500)
 
 
 def test_exercise_below_usual_no_extra(dw: DeficitWorld) -> None:
-    """deficit-streak 重写（吃回双向生效）：今天运动 50 < 平时 100 → extra = E − Ē = −50，
-    吃回 −25；P = 2400 + 100 − 25 = 2475，额度 1925。"""
+    """deficit-unify 重写（吃回只作用在多做的运动上）：今天运动 50 < 平时 100 → extra = E − Ē = −50
+    （只用于显示），吃回 0；a = max(0, 1200 − 1100 − 50) = 50，
+    Ĉ = 1900 + 50 + (800 ÷ 1900) × Ā + 50，额度 round(Ĉ − 550) = 1664。"""
     dw.store.upsert(dw.a, [act("x-today-1", D, TZ_A, 7, 30), act("a-today-2", D, TZ_A, 18, 20)])
     e = energy_json(dw, dw.alice())
     assert e["extra_exercise_kcal"] == pytest.approx(-50)
-    assert e["eat_back_kcal"] == pytest.approx(-25)
-    assert e["suggested_kcal"] == 1925
-    assert e["projected_burn"] == pytest.approx(2475)
+    assert e["eat_back_kcal"] == pytest.approx(0)
+    assert e["suggested_kcal"] == 1664
+    assert e["projected_burn"] == pytest.approx(1900 + 50 + (800 / 1900) * DW_ABAR + 50)
 
 
 def test_kcal_per_step_default_when_no_step_data(dw: DeficitWorld) -> None:
     """验收：每步消耗没有数据时用 0.04。
 
-    deficit-streak 重写：过去 14 天步数都为空 → 也没有消耗数据（0.3）→ 今天 P = k × S + E；
-    b_ref 用当天的值（f = 1），S = 100 + 1100 = 1200，P = 1700；额度 round(1150) → 下限 1500；
-    超出 2600 − 1500 = 1100 → 1100 ÷ 0.04 = 27500 步。"""
+    deficit-unify 重写：过去 14 天步数都为空 → 没有消耗数据（Ā、Ē 为 None）；b_ref 用当天的值
+    （M = 1100，f = 1），S' = 1200 < M + E → a = 0，Ĉ = 1100 + 0 + 0 + 500 = 1600；
+    额度 round(1050) → 下限 1500；超出 2600 − 1500 = 1100 → 1100 ÷ 0.04 = 27500 步。"""
     rows = [stats(ago(i), 2500, steps=None, active=None) for i in range(1, 16) if i != 10]
     dw.store.upsert(dw.a, rows)
     dw.ns.add_log(dw.a, D, "lunch", "x", 2600.0)
     e = energy_json(dw, dw.alice())
-    assert e["projected_burn"] == pytest.approx(1700)
+    assert e["projected_burn"] == pytest.approx(1600)
     assert (e["suggested_kcal"], e["floor_applied"]) == (1500, True)
     assert e["remaining_kcal"] == pytest.approx(-1100)
     assert (e["steps_equiv"], e["walk_minutes"]) == (27500, 275)
 
 
 def test_kcal_per_step_default_when_steps_sum_zero(dw: DeficitWorld) -> None:
-    """deficit-streak 重写：0 步不是"步数为空"，消耗数据照常（P = 2700、额度 2150）；
-    超出 450 → 450 ÷ 0.04 = 11250 步、113 分钟。"""
+    """deficit-streak 重写：0 步不是"步数为空"，消耗数据照常。
+    deficit-unify 重写：额度 1864，超出 736 → 736 ÷ 0.04 = 18400 步、184 分钟。"""
     rows = [stats(ago(i), 2500, steps=0, active=600) for i in range(1, 16) if i != 10]
     dw.store.upsert(dw.a, rows)
     dw.ns.add_log(dw.a, D, "lunch", "x", 2600.0)
     e = energy_json(dw, dw.alice())
-    assert e["remaining_kcal"] == pytest.approx(-450)
-    assert (e["steps_equiv"], e["walk_minutes"]) == (11250, 113)
+    assert e["remaining_kcal"] == pytest.approx(DW_Q0_TODAY - 2600)
+    assert (e["steps_equiv"], e["walk_minutes"]) == (18400, 184)
 
 
 def test_past_day_uses_full_day_burn(dw: DeficitWorld) -> None:
-    """deficit-streak 重写：过去的日子 P = k × (S − E) + Ē + r × (E − Ē)。
-    D−1：S = 2500、E = 600、Ē = (700 + 5000) ÷ 13（D−15 … D−2，D−10 没有消耗数据）。"""
-    x, _, _ = ref_past_suggestion_a_y()
-    ebar = (700 + 5000) / 13
-    p = 2500 - 600 + ebar + 0.5 * x
+    """deficit-unify 重写（1.1）：过去的日子 C = k × S'，运动不再另算。
+    D−1：S' = 2500、E = 600（原来 P = 2500 − 600 + Ē + 0.5 × (E − Ē) ≈ 2419.23）。"""
     dw.ns.add_log(dw.a, ago(1), "lunch", "x", 2000.0)
     e = energy_json(dw, dw.alice(), ago(1))
-    assert e["projected_burn"] == pytest.approx(p)  # ≈ 2419.23
-    assert e["deficit_today"] == pytest.approx(p - 2000)
-    assert e["remaining_deficit"] == pytest.approx(TARGET_D - (p - 2000))
+    assert e["projected_burn"] == pytest.approx(2500)
+    assert e["deficit_today"] == pytest.approx(500)
+    assert e["remaining_deficit"] == pytest.approx(TARGET_D - 500)
     assert e["target_deficit"] == pytest.approx(TARGET_D)
 
 
@@ -425,13 +377,15 @@ def test_past_day_without_burn_is_none(dw: DeficitWorld) -> None:
 
 
 def test_projected_burn_uses_calibration_k() -> None:
-    """k ≠ 1：今天 P = k × (B − Ē) + E，过去 P = k × 全天消耗。"""
+    """k ≠ 1：过去 C = k × S'。
+    deficit-unify 重写：今天 Ĉ = k × (M + a + (1 − f) × Ā + E)：M = 1800、f = 400 ÷ 1800、
+    S' = 1000 → a = 600，Ā = 2400 − 1800 = 600，E = 0。"""
     w = linear_burn_world()
     e = energy_json(w, w.alice())
     k = e["calibration_k"]
     assert e["calibration_reason"] is None
     assert k == pytest.approx(2500 / 2400, abs=0.01)
-    assert e["projected_burn"] == pytest.approx(k * 2400, abs=0.5)
+    assert e["projected_burn"] == pytest.approx(k * (1800 + 600 + (1 - 400 / 1800) * 600), abs=0.5)
     past = energy_json(w, w.alice(), ago(1))
     assert past["projected_burn"] == pytest.approx(past["calibration_k"] * 2400, abs=0.5)
 
@@ -533,13 +487,14 @@ def test_api_goal_default_eat_back(dw: DeficitWorld) -> None:
 
 @pytest.mark.parametrize("pct", PCTS)
 def test_api_goal_eat_back_accepted(dw: DeficitWorld, pct: int) -> None:
+    """deficit-unify 重写：额度 = round(Ĉ − D − (1 − r) × X⁺)，X⁺ = 400。"""
     c = dw.alice()
     r = put_goal(c, eat_back_pct=pct)
     assert r.status_code == 200, r.text
     assert c.get("/api/goal").json()["eat_back_pct"] == pct
     e = energy_json(dw, c)
     assert e["eat_back_kcal"] == pytest.approx(A_X * pct / 100)
-    assert e["suggested_kcal"] == round(1950 + A_X * pct / 100)
+    assert e["suggested_kcal"] == round(DW_C_TODAY - TARGET_D - (1 - pct / 100) * A_X)
 
 
 @pytest.mark.parametrize("pct", [10, 33, 101, -25, 150, 12.5, 49.9, None])
@@ -580,25 +535,25 @@ def test_api_goal_eat_back_isolated(dw: DeficitWorld) -> None:
 def test_energy_isolation_bob_uses_own_data(dw: DeficitWorld) -> None:
     """验收：新字段只用本人数据。B 有和 A 同 ID 的运动（kcal 不同），没有过去的运动。
 
-    deficit-streak 重写：B 的 P = 2000 + 0 + 0.5 × 900 = 2450，额度 1900；超出 2550 − 1900 = 650；
-    A 的 P = 2700。"""
+    deficit-unify 重写：B 的 Ĉ = 1550 + (1100 ÷ 1550) × 450 + 900 ≈ 2769.35，
+    Q₀ = round(Ĉ − 550 − 0.5 × 900) = 1769；超出 2550 − 1769 = 781；A 的 Ĉ ≈ 2613.77、额度 1864。"""
     alice, bob = dw.alice(), dw.bob()
     dw.ns.add_log(dw.b, D, "lunch", "x", 2550.0)
     eb = energy_json(dw, bob)
     assert eb["extra_exercise_kcal"] == pytest.approx(B_E)  # Ē = 0
     assert eb["eat_back_kcal"] == pytest.approx(B_E / 2)
-    assert eb["suggested_kcal"] == round(B_B - TARGET_D + B_E / 2)  # 1900
-    assert eb["projected_burn"] == pytest.approx(B_B + B_E / 2)  # 2450
+    assert eb["suggested_kcal"] == DW_B_Q0_TODAY
+    assert eb["projected_burn"] == pytest.approx(DW_B_C_TODAY)
     assert eb["burn_kcal"] == B_BURN_TODAY
-    assert eb["deficit_today"] == pytest.approx(2450 - 2550)
-    assert eb["remaining_deficit"] == pytest.approx(650)
-    assert (eb["steps_equiv"], eb["walk_minutes"]) == steps_for(650, B_PER_STEP)  # (7223, 73)
+    assert eb["deficit_today"] == pytest.approx(DW_B_C_TODAY - 2550)
+    assert eb["remaining_deficit"] == pytest.approx(TARGET_D - (DW_B_C_TODAY - 2550))
+    assert (eb["steps_equiv"], eb["walk_minutes"]) == steps_for(2550 - DW_B_Q0_TODAY, B_PER_STEP)
     # A 不受 B 的数据影响
     ea = energy_json(dw, alice)
     assert ea["extra_exercise_kcal"] == pytest.approx(A_X)
-    assert ea["projected_burn"] == pytest.approx(2700)
+    assert ea["projected_burn"] == pytest.approx(DW_C_TODAY)
     assert ea["intake_kcal"] == 0
-    assert ea["suggested_kcal"] == 2150
+    assert ea["suggested_kcal"] == DW_Q0_TODAY
 
 
 def test_energy_isolation_eat_back_pct(dw: DeficitWorld) -> None:
@@ -1052,11 +1007,11 @@ def ref_past_suggestion_a_y() -> tuple[float, float, int]:
     """A 在 D−1：Ē = (D−5 的 700 + D−15 的 5000) ÷ 13（D−15 … D−2 里有消耗的 13 天，不含 D−10）；
     E = 600 → (E − Ē, 50% 吃回, 额度)。
 
-    deficit-streak 重写：额度 = round(P − D)，P = (S − E) + Ē + 0.5 × (E − Ē)，S = 2500。"""
+    deficit-unify 重写：额度 = round(C − D − (1 − r) × X⁺)，C = S' = 2500，X⁺ = E − Ē > 0
+    （数值与 deficit-streak 的 round(P − D) 相同）。"""
     ebar = (700 + 5000) / 13
     x = 600 - ebar
-    p = A_B - 600 + ebar + x / 2
-    return x, x / 2, round(p - TARGET_D)
+    return x, x / 2, round(A_B - TARGET_D - 0.5 * x)
 
 
 def test_past_day_suggestion_includes_eat_back(dw: DeficitWorld) -> None:
@@ -1072,13 +1027,12 @@ def test_past_day_suggestion_includes_eat_back(dw: DeficitWorld) -> None:
 
 
 def test_past_day_suggestion_eat_back_pct(dw: DeficitWorld) -> None:
-    """deficit-streak 重写：r = 0 → X = Ē，P = 1900 + Ē ≈ 2338.46 → 1788；
-    r = 1 → X = E = 600，P = 2500 → 1950。"""
+    """deficit-unify 重写：r = 0 → 额度 = round(2500 − 550 − X⁺) = 1788；
+    r = 1 → round(2500 − 550) = 1950，吃回 = X⁺。"""
     x, _, _ = ref_past_suggestion_a_y()
-    ebar = (700 + 5000) / 13
     c = dw.alice()
     assert put_goal(c, eat_back_pct=0).status_code == 200
-    assert energy_json(dw, c, ago(1))["suggested_kcal"] == round(1900 + ebar - TARGET_D)  # 1788
+    assert energy_json(dw, c, ago(1))["suggested_kcal"] == round(A_B - TARGET_D - x)  # 1788
     assert put_goal(c, eat_back_pct=100).status_code == 200
     e = energy_json(dw, c, ago(1))
     assert e["eat_back_kcal"] == pytest.approx(x)
@@ -1097,14 +1051,14 @@ def test_energy_day_today_keyword_only() -> None:
 def test_energy_day_today_vs_past(dw: DeficitWorld) -> None:
     """day == today：按"今天"的公式；today 为 None 或不同：按过去的日子。
 
-    deficit-streak 重写：今天 P = 2700；当作过去的日子时 D 的 f = 1100 ÷ 1900 < 0.9 → 只有半天数据，
-    S' 为 None → P、缺口都为 None（0.3）。"""
+    deficit-unify 重写：今天 Ĉ ≈ 2613.77、额度 1864；当作过去的日子时 D 的 f = 1100 ÷ 1900 < 0.9 →
+    只有半天数据，S' 为 None → C、缺口都为 None（0.3）。"""
     dw.ns.add_log(dw.a, D, "lunch", "x", 2600.0)
     now = R().energy_day(dw.store, dw.a, D, today=D)
-    assert now.projected_burn == pytest.approx(2700)
-    assert now.deficit_today == pytest.approx(100)
-    assert now.remaining_deficit == pytest.approx(450)
-    assert (now.steps_equiv, now.walk_minutes) == steps_for(450, A_PER_STEP)
+    assert now.projected_burn == pytest.approx(DW_C_TODAY)
+    assert now.deficit_today == pytest.approx(DW_C_TODAY - 2600)
+    assert now.remaining_deficit == pytest.approx(TARGET_D - (DW_C_TODAY - 2600))
+    assert (now.steps_equiv, now.walk_minutes) == steps_for(2600 - DW_Q0_TODAY, A_PER_STEP)
     for past in (
         R().energy_day(dw.store, dw.a, D),
         R().energy_day(dw.store, dw.a, D, today=None),
@@ -1115,18 +1069,18 @@ def test_energy_day_today_vs_past(dw: DeficitWorld) -> None:
         assert past.remaining_deficit is None
     # 吃回两种情况都一样（决议 1）
     assert now.eat_back_kcal == pytest.approx(A_X / 2)
-    assert now.suggested_kcal == 2150
+    assert now.suggested_kcal == DW_Q0_TODAY
 
 
 # ================================================================ 决议 5：今天没有 14 天消耗历史
 
 
 def test_today_without_burn_history() -> None:
-    """目标缺口照常、Ē 无法计算 → E − Ē 和吃回 None。
+    """目标缺口照常、Ē 无法计算 → E − Ē 为 None。
 
-    deficit-streak 重写（1.2）：没有 14 天消耗数据时今天 P = k × S + E；b_ref 用当天的值
-    （f = 1），S = 600 + 700 = 1300，P = 1700；额度 = daily_budget(1700) = round(1150) → 下限 1500
-    （没有资料，sex 为 None）；还可以吃 500 ≥ 0 → 没有步行建议。"""
+    deficit-unify 重写：b_ref 用当天的值（M = 700，f = 1），S' = 600 + 700 = 1300 ≥ M + E →
+    Ĉ = 1300；Ē 为 None → X⁺ = 0，吃回 = 0（第 2 节）；额度 round(750) → 下限 1500（sex 为 None）；
+    缺口 300，还差 250；还可以吃 500 ≥ 0 → 没有步行建议。"""
     w = DeficitWorld(energy=False)
     w.store.upsert(w.a, [stats(D, 1300), act("t", D, TZ_A, 8, 400)])
     w.ns.add_log(w.a, D, "lunch", "x", 1000.0)
@@ -1134,22 +1088,24 @@ def test_today_without_burn_history() -> None:
     assert (e["suggested_kcal"], e["floor_applied"]) == (1500, True)
     assert e["target_deficit"] == pytest.approx(TARGET_D)
     assert e["extra_exercise_kcal"] is None
-    assert e["eat_back_kcal"] is None
-    assert e["projected_burn"] == pytest.approx(1700)
-    assert e["deficit_today"] == pytest.approx(700)
-    assert e["remaining_deficit"] == pytest.approx(0)
+    assert e["eat_back_kcal"] == pytest.approx(0)
+    assert e["projected_burn"] == pytest.approx(1300)
+    assert e["deficit_today"] == pytest.approx(300)
+    assert e["remaining_deficit"] == pytest.approx(250)
     assert e["remaining_kcal"] == pytest.approx(500)
     assert (e["steps_equiv"], e["walk_minutes"]) == (0, 0)
 
 
 def test_today_without_burn_history_or_today_stats() -> None:
+    """deficit-unify 重写：M、S' 都为 None → Ĉ 为 None；Ē 为 None → X⁺ = 0，吃回 = 0（第 2 节）。"""
     w = DeficitWorld(energy=False)
     w.store.upsert(w.a, [act("t", D, TZ_A, 8, 400)])
     e = energy_json(w, w.alice())
     assert e["suggested_kcal"] is None
     assert e["target_deficit"] == pytest.approx(TARGET_D)
-    for key in ("extra_exercise_kcal", "eat_back_kcal", "projected_burn", "deficit_today",
-                "remaining_deficit", "remaining_kcal"):  # fmt: skip
+    for key in ("extra_exercise_kcal", "projected_burn", "deficit_today", "remaining_deficit",
+                "remaining_kcal"):  # fmt: skip
         assert e[key] is None, key
+    assert e["eat_back_kcal"] == pytest.approx(0)
     # deficit-streak 澄清 4：P 为 None 时步数、分钟为 0
     assert (e["steps_equiv"], e["walk_minutes"]) == (0, 0)
