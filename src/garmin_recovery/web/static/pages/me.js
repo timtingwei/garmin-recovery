@@ -174,9 +174,10 @@ export function render(state) {
   </div>`;
 }
 
-// 「手表校正」一行（energy-simple 5）：本周的校正系数一句话 + ⓘ（四行算式）；数据来自 /api/today 的 energy.correction
+// 「手表校正」一行（energy-simple 5）：本周的校正系数一句话 + ⓘ（四行算式）；
+// 数据来自 /api/today 的 energy.correction，存在 state.correction（不随数据缓存清掉）
 function correctionRow(state) {
-  const cor = state.todayCache?.[state.baseDay]?.energy?.correction;
+  const cor = state.correction;
   if (!cor) return "";
   return `<div class="set"><span class="k">手表校正 ${correctionInfo(cor)}<small>${esc(cor.sentence)}</small></span><span class="num">${cor.reason ? "未启用" : "× " + cor.c.toFixed(2)}</span></div>`;
 }

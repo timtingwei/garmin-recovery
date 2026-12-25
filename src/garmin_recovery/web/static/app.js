@@ -26,6 +26,7 @@ const freshData = () => ({
   food: { day: null, cache: {}, meal: food.defaultMeal(), weightInfo: "", editing: null, editMeal: null, editDraft: null, manual: false, photo: null },
   vision: null,
   goal: null,
+  correction: null,  // 本周的手表校正（energy.correction），和数据缓存分开存：清缓存不影响「我的」页这一行（Codex PR 65）
   sync: null,
   garmin: null, backfill: null, members: null,
   ui: { garminForm: false, mfaId: null, busy: false, garminErr: "", testMsg: "", justBound: false,
@@ -103,6 +104,8 @@ async function load() {
       if (!state.todayDay) state.todayDay = t.day;
     }
     if (!state.todayCache[state.todayDay]) state.todayCache[state.todayDay] = await fresh(gen, api.today(state.todayDay));
+    const tt = state.todayCache[state.baseDay];
+    if (tt?.energy?.correction) state.correction = tt.energy.correction;
     await loadWeek(gen, state.todayCache[state.todayDay]);
   }
   if (p === "trend" && state.trend.chart === "deficit") {
@@ -127,12 +130,13 @@ async function load() {
     setSyncStatus(sy, bf);
     scheduleSyncRefresh();
   }
-  if (p === "me" && state.me.settings.show_food && state.garmin.bound && !state.todayCache[state.baseDay]) {
+  if (p === "me" && state.me.settings.show_food && state.garmin.bound && !state.correction) {
     // 「手表校正」一行用今天的 energy.correction（energy-simple 5）。
     // 放在 setSyncStatus 之后：它可能清掉数据缓存（Codex PR 65）
     const t = await fresh(gen, api.today());
     state.baseDay = t.day; state.todayCache[t.day] = t;
     if (!state.todayDay) state.todayDay = t.day;  // 今日页按 todayDay 取缓存（Codex PR 65）
+    state.correction = t.energy?.correction ?? null;
   }
   if (p === "food" && !state.vision) state.vision = await fresh(gen, api.vision());
   if (p === "food") {
