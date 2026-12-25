@@ -288,3 +288,16 @@ algorithms.html 和 docs/algorithms.md 按本规格重写以下各节，每节�
 2. **同步时刻**：有了 pending 之后，早上打开不会再熄灭徽章，但「待确认」要等到 09:00。建议：先不改；如果她经常早于 09:00 看，再在 docker-compose 里把同步时刻加一个 06:00（配置项已有，不用改代码）
 3. **基础代谢口径**：本规格按决定保持公式值。她的公式值比 Garmin 低约 25%，k 最多纠正 20%，且要连续 14 天记全才启用，所以预计天数仍可能偏长。计算过程面板会把这一点写出来。建议：冒烟时把新口径的预计天数和「按称重速度」的天数一起报给你，差距仍大时再单独决定
 4. **pending 算不算进连续天数**：建议算（3.2），否则早上仍会少 1。代价是 09:00 后改判为未达成时，天数会从早上的值掉下来；但没点「吃完了」的日子才会这样
+
+## 澄清（2026-12-25，Lead，写测试时发现）
+1. `budget(burn, …)` 的 burn 是已经乘过 k 的 C（今天为 Ĉ）
+2. Ē 为 None 或 burn 为 None 时 X⁺ = 0，`eat_back_kcal` = 0（不再是 None）
+3. 当天没有饮食记录：report 层按已吃 = 0 计，`deficit_today` = `deficit_kcal` = C − 0（C 为 None 时为 None）；这种日子记录不完整，不计入达成、平均和 used
+4. `update_log` 不支持改日期，删掉「改日期时新旧两天都删」，只删记录所在那天
+5. `finish_of` 返回字段与 `EnergyDay.finish` 相同（met 为 bool）；`finishes_between` 包含两端，键为 ISO 日期字符串
+6. POST finish 忽略任何日期参数，总是锁账号时区的今天，返回 200
+7. 今天 S' 为 None 但 M 有值：`burn_breakdown` 仍为 today 拆分，fraction = 0、active_so_far = 0、rest_fill = Ā（或 0），total = Ĉ
+8. 锁定为未达成的日子，月历 status 按实际缺口给 near / missed（不会是 met）；锁定日子的 `deficit` 是实际缺口
+9. `yesterday_status = skipped` 只用于没有任何饮食记录的账号，或昨天 S' 为 None 且已超出 pending 范围的情况；有记录但昨天没记 → missed
+10. `explain.calibration.longest_run` 的窗口 = today − 28 到 today − 1（与校准窗口相同）；`by_weight` 的窗口与 `weight_rate` 相同（最近 28 天含今天），points = 窗口内被选用称重的次数，span_days = 首末称重相隔天数；一天既不完整又没有手表数据时 excluded.reason = incomplete
+11. 「摄入 = Q₀ 时缺口 ≥ D」允许 Q₀ 取整带来的 0.5 kcal 误差
