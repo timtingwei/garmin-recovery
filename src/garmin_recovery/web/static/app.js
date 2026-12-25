@@ -122,16 +122,17 @@ async function load() {
     [state.family, state.members] = await fresh(gen, Promise.all([api.family(), api.members()]));
   }
   if ((p === "me" || p === "food") && !state.goal) state.goal = await fresh(gen, api.goal());
-  if (p === "me" && state.me.settings.show_food && state.garmin.bound && !state.todayCache[state.baseDay]) {
-    // 「手表校正」一行用今天的 energy.correction（energy-simple 5）
-    const t = await fresh(gen, api.today());
-    state.baseDay = t.day; state.todayCache[t.day] = t;
-    if (!state.todayDay) state.todayDay = t.day;  // 今日页按 todayDay 取缓存（Codex PR 65）
-  }
   if (p === "me" && state.garmin.bound) {
     const [sy, bf] = await fresh(gen, Promise.all([api.syncStatus(), api.backfillStatus()]));
     setSyncStatus(sy, bf);
     scheduleSyncRefresh();
+  }
+  if (p === "me" && state.me.settings.show_food && state.garmin.bound && !state.todayCache[state.baseDay]) {
+    // 「手表校正」一行用今天的 energy.correction（energy-simple 5）。
+    // 放在 setSyncStatus 之后：它可能清掉数据缓存（Codex PR 65）
+    const t = await fresh(gen, api.today());
+    state.baseDay = t.day; state.todayCache[t.day] = t;
+    if (!state.todayDay) state.todayDay = t.day;  // 今日页按 todayDay 取缓存（Codex PR 65）
   }
   if (p === "food" && !state.vision) state.vision = await fresh(gen, api.vision());
   if (p === "food") {

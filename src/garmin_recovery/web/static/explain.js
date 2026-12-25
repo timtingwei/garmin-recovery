@@ -7,7 +7,8 @@ const n0 = (v) => (v == null ? "—" : Math.round(v).toLocaleString());
 const f1 = (v) => (v == null ? "—" : (Math.round(v * 10) / 10).toFixed(1));
 const f2 = (v) => (v == null ? "—" : (Math.round(v * 100) / 100).toFixed(2));
 const f3 = (v) => (v == null ? "—" : (Math.round(v * 1000) / 1000).toFixed(3));
-const f4 = (v) => (v == null ? "—" : (Math.round(v * 10000) / 10000).toFixed(4));  // c 用 4 位，乘出来与显示值差 ≤ 1
+// c 和每天的体重速度用 4 位：乘出来与显示值差 ≤ 1（体重速度 × 7700 的误差 ≤ 0.39，Codex PR 65）
+const f4 = (v) => (v == null ? "—" : (Math.round(v * 10000) / 10000).toFixed(4));
 const md = (iso) => `${+iso.slice(5, 7)}/${+iso.slice(8, 10)}`;
 // 负数加括号，代入时不会和减号混在一起
 const paren = (s, v) => (v < 0 ? `(${s})` : s);
@@ -140,8 +141,8 @@ export function correctionInfo(cor) {
   const b = cor.rate_kg_per_week == null ? null : cor.rate_kg_per_week / 7;
   return info(
     `${eq("平均摄入 Ī = 记全日子的摄入之和 ÷ 天数", `窗口 ${win} 里记全 ${cor.logged_days} 天`, `${n0(cor.avg_intake)} kcal`)}
-    ${eq("体重速度 b = 有效称重的回归斜率", `${cor.weigh_ins} 次称重，每周 ${f3(cor.rate_kg_per_week)} kg`, `${b == null ? "—" : f3(b)} kg/天`)}
-    ${eq("实际消耗 = 平均摄入 − 体重速度 × 7700", `${n0(cor.avg_intake)} − ${paren(f3(b), b)} × 7700`, `${n0(cor.implied_burn)} kcal`)}
+    ${eq("体重速度 b = 有效称重的回归斜率", `${cor.weigh_ins} 次称重，每周 ${f3(cor.rate_kg_per_week)} kg`, `${b == null ? "—" : f4(b)} kg/天`)}
+    ${eq("实际消耗 = 平均摄入 − 体重速度 × 7700", `${n0(cor.avg_intake)} − ${paren(f4(b), b)} × 7700`, `${n0(cor.implied_burn)} kcal`)}
     ${eq("c = 实际消耗 ÷ 手表平均消耗（限 0.70–1.30）", `${n0(cor.implied_burn)} ÷ ${n0(cor.avg_watch)} = ${f4(cor.raw_ratio)}`, f4(cor.c))}
     ${cor.clamped ? note("已到调整上限 30%，请检查 Garmin 资料里的体重、身高、年龄") : ""}
     ${note("每周一用最近 4 周的数据更新一次，一周内不变")}`,
