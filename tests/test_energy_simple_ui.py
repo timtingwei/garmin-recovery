@@ -647,3 +647,117 @@ def test_finish_invalidates_food_cache(call: str) -> None:
     ]
     assert callers, f"app.js 里找不到调用 api.{call}() 的具名函数"
     assert [n for n in callers if not _clears_food_cache(n, bodies)] == []
+
+
+def _blocks(code: str) -> list[tuple[int, int]]:
+    """代码里每一对 { … } 的位置（跳过字符串；模板字符串里的 ${…} 也算一对）。"""
+    out, stack, i, n = [], [], 0, len(code)
+    while i < n:
+        ch = code[i]
+        if ch in "'\"":
+            j = i + 1
+            while j < n and code[j] != ch and code[j] != "\n":
+                j += 2 if code[j] == "\\" else 1
+            i = j + 1
+            continue
+        if ch == "`":
+            i += 1
+            while i < n and code[i] != "`":
+                if code[i] == "\\":
+                    i += 2
+                elif code.startswith("${", i):
+                    end = _match_brace(code, i + 1)
+                    out.extend((s + i + 1, e + i + 1) for s, e in _blocks(code[i + 1 : end + 1]))
+                    i = end + 1
+                else:
+                    i += 1
+            i += 1
+            continue
+        if ch == "{":
+            stack.append(i)
+        elif ch == "}" and stack:
+            out.append((stack.pop(), i))
+        i += 1
+    return out
+
+
+def _today_base_day_problems(code: str) -> list[str]:
+    blocks = _blocks(code)
+    problems, found = [], 0
+    for m in re.finditer(r"\bstate\.baseDay\s*=(?!=)", code):
+        inner = min(
+            (b for b in blocks if b[0] < m.start() < b[1]), key=lambda b: b[1] - b[0], default=None
+        )
+        if inner is None:
+            continue
+        block = code[inner[0] : inner[1] + 1]
+        if not re.search(r"\bapi\s*\.\s*today\s*\(", block):
+            continue  # 不是用 api.today() 的结果设定 baseDay
+        found += 1
+        if not re.search(r"\bstate\.todayDay\s*=(?!=)", block):
+            line = code.count("\n", 0, m.start()) + 1
+            problems.append(
+                f"app.js 约第 {line} 行：用 api.today() 设了 state.baseDay，没有设 state.todayDay"
+            )
+    if not found:
+        problems.append("app.js 里找不到用 api.today() 结果设定 state.baseDay 的代码")
+    return problems
+
+
+def test_base_day_from_today_also_sets_today_day() -> None:
+    """Codex PR 65：先打开「我的」或饮食页再进今日页时，那里用 api.today() 设了 state.baseDay，
+    却没设 state.todayDay，今日页把数据存进 todayCache[null]，锁定后切昨日 → 今天锁定就不见了。
+    app.js 里每处用 api.today() 的结果设定 state.baseDay 的代码块（同一个 { } 内）都要给
+    state.todayDay 赋值（例如 todayDay 未设时设为今天）。"""
+    code = strip_js_comments(_read(STATIC / "app.js"))
+    assert _today_base_day_problems(code) == []
+
+
+_RELOAD_FOOD = re.compile(r"\bgo\s*\(\s*(?:[\"'`]food[\"'`]|state\.page)\s*[,)]|\bload\s*\(")
+
+
+def _reloads_food(text: str) -> bool:
+    """看当前页（state.page）是不是饮食页，是的话重新加载
+    （go("food") / go(state.page) / load()）。"""
+    return "state.page" in text and _RELOAD_FOOD.search(text) is not None
+
+
+def _finish_reload_problems(code: str, call: str) -> list[str]:
+    bodies = _function_bodies(code)
+    callers = [n for n, b in bodies.items() if re.search(rf"\bapi\s*\.\s*{call}\s*\(", b)]
+    callers = [
+        n
+        for n in callers
+        if not any(o != n and o in callers and bodies[o] in bodies[n] for o in callers)
+    ]
+    if not callers:
+        return [f"app.js 里找不到调用 api.{call}() 的具名函数"]
+    problems = []
+    for name in callers:
+        body = bodies[name]
+        clear = _FOOD_CACHE_CLEARED.search(body)
+        if not clear:
+            problems.append(f"{name} 没有让 state.food.cache 失效")
+            continue
+        rest = body[clear.end() :]
+        rest = re.split(r"\bcatch\b", rest, maxsplit=1)[0]  # 出错处理不算
+        ok = _reloads_food(rest) or any(
+            _reloads_food(ob)
+            for other, ob in bodies.items()
+            if other != name and re.search(rf"(?<![\w$.]){re.escape(other)}\s*\(", rest)
+        )
+        if not ok:
+            problems.append(
+                f"{name} 清掉饮食页缓存后，在饮食页时没有重新加载（只调 render() 会卡在加载中）"
+            )
+    return problems
+
+
+@pytest.mark.parametrize("call", ["finishToday", "unfinishToday"])
+def test_finish_reloads_food_page_if_open(call: str) -> None:
+    """Codex PR 65：点「今天吃完了」/「撤销」后请求还没返回就切到饮食页，返回时清掉饮食页缓存
+    再只调 render()，饮食页会卡在「加载中…」。调用 api.finishToday / api.unfinishToday 的函数
+    在清缓存之后（出错处理之外），要按当前页 state.page 判断，在饮食页时重新加载
+    （直接或经一层具名函数调用 go("food") / go(state.page) / load()）。"""
+    code = strip_js_comments(_read(STATIC / "app.js"))
+    assert _finish_reload_problems(code, call) == []
