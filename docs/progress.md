@@ -48,6 +48,7 @@
 - NAS 更新方式：拉镜像 → 删除 Docker 容器 → 用同一份 YAML 重建应用（Container Station 2.x，见 docs/deploy.md）
 
 ## 纠正记录
+- 2026-12-25：Codex（PR 61）要求把 tests/unifyworld.py 挪进 fixtures；项目惯例是 *world.py 辅助模块放测试根目录（已有 6 个），判断为规则歧义而非错误 → 落到规则：AGENTS.md 编码约定写明静态数据放 fixtures、构造数据的 *world.py 放测试根目录
 - 2026-12-21：Codex（PR 56）指出同步/补拉后新增的前端缓存（最近称重）没失效，与 PR 26、PR 47 同类（第 2 次以上）→ 升级为检查：app.js 统一用 `clearFoodCaches()`，并加静态回归测试 `test_recent_weights_cache_cleared_with_food_cache`。以后新增前端缓存时要并入统一失效函数
 
 ## 下一步要决定的事

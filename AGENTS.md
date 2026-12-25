@@ -71,6 +71,7 @@
 <!-- template:begin coding -->
 - 测试数据只用虚构或脱敏的数据，放在测试目录的 fixtures 下
 <!-- template:end coding -->
+- 本项目对上一条的细化：静态数据文件（JSON 等）放 `tests/fixtures/`；用代码构造虚构数据集的辅助模块（`tests/*world.py`，如 streakworld.py、unifyworld.py）放测试目录根部，与 conftest.py 同级。两者都只能含虚构或脱敏数据
 - 所有公开函数加类型注解
 - 指标算法必须在 docstring 里写明公式和参考来源
 
