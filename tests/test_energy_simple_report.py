@@ -845,6 +845,37 @@ def test_eta_gain_days_none_when_not_losing() -> None:
     assert gf(e, "fat_g_today") == round(gf(e, "deficit_today") / 7.7)
 
 
+def test_eta_gain_days_none_without_goal() -> None:
+    """澄清 12：没有目标（no_goal）→ eta_gain_days = None，fat_g_today 照常（即使体重在降）。"""
+    w = eta_world()
+    w.goal(w.a, None, 0.5)
+    w.log(w.a, D, 300.0)
+    assert progress(w)["reason"] == "no_goal"
+    e = eday(w)
+    dt = gf(e, "deficit_today")
+    assert dt is not None and dt > 0
+    assert gf(e, "eta_gain_days") is None
+    assert gf(e, "fat_g_today") == round(dt / 7.7)
+
+
+@pytest.mark.parametrize("mode", ["actual", "plan"])
+def test_eta_gain_days_none_when_goal_reached(mode: str) -> None:
+    """澄清 12：已达成（goal_reached）→ eta_gain_days = None，fat_g_today 照常；两种模式都一样。"""
+    if mode == "actual":
+        w = eta_world()
+    else:
+        w = SimpleWorld()
+        w.weigh(w.a, D, 80.0)
+    w.goal(w.a, 95.0, 0.5)
+    w.log(w.a, D, 300.0)
+    assert progress(w)["reason"] == "goal_reached"
+    e = eday(w)
+    dt = gf(e, "deficit_today")
+    assert dt is not None and dt > 0
+    assert gf(e, "eta_gain_days") is None
+    assert gf(e, "fat_g_today") == round(dt / 7.7)
+
+
 # ================================================================ 新用户 / 边界
 
 

@@ -577,7 +577,14 @@ def test_today_api_feedback_account_timezone() -> None:
     assert eb["day"] == D.isoformat()
     assert eb["deficit_today"] is not None and eb["deficit_today"] > 0
     assert eb["fat_g_today"] == round(eb["deficit_today"] / 7.7)
-    # energy-simple 重写（2.3）：B 没有称重 → 计划模式，每天速度 = 每周目标 ÷ 7 > 0 → 有值
-    # （原「B 过去没有完整日 → A 为 null」是加权平均缺口的口径）
-    plan = today_api(bob)["weight_progress"]["plan_rate_kg"]
-    assert eb["eta_gain_days"] == pytest.approx(round(eb["deficit_today"] / (7700 * plan / 7), 1))
+    # energy-simple 澄清 12：B 没有目标（no_goal）→ eta_gain_days 为 None，fat_g_today 照常
+    assert today_api(bob)["weight_progress"]["reason"] == "no_goal"
+    assert eb["eta_gain_days"] is None
+    # B 设了目标、只称一次 → 计划模式，每天速度 = 每周目标 ÷ 7 > 0 → 有值（今天仍按伦敦的 D）
+    dw.ns.add_weight(dw.b, morning_utc(D, TZ_B), 60.0)
+    dw.ns.set_goal(dw.b, 55.3, 0.5)
+    wp_b = today_api(bob)["weight_progress"]
+    assert (wp_b["mode"], wp_b["reason"]) == ("plan", "plan")
+    eb = today_api(bob)["energy"]
+    assert eb["day"] == D.isoformat()
+    assert eb["eta_gain_days"] == pytest.approx(round(eb["deficit_today"] / (7700 * 0.5 / 7), 1))
