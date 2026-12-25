@@ -8,8 +8,9 @@
 ## 进行中
 | 功能 | 规格 | Issue / PR | 当前阶段 | 负责 |
 |---|---|---|---|---|
-| 缺口口径统一 PR A 后端 | specs/deficit-unify.md | #59 | stage:tests | 本机 jamie56 |
-| 缺口口径统一 PR B 界面 | specs/deficit-unify.md | #60 | 等 PR A 合并 | 本机 jamie56 |
+| 缺口口径统一 PR A 后端 | specs/deficit-unify.md | #59 / PR #61 | stage:merge（审查、验收、冒烟已过） | 本机 jamie56 |
+| 简化消耗与预计达成（后端） | specs/energy-simple.md | #63 | stage:tests | 本机 jamie56 |
+| 缺口口径统一 + 简化方案 界面 | specs/deficit-unify.md、specs/energy-simple.md | #60 | 等 #61、#63 | 本机 jamie56 |
 
 ## 待办（按优先级）
 - [ ] #9 ingest：运动记录补存距离（distance_m）——补 parse、表结构迁移、测试，然后 rebuild；运动列表和详情页会用到
