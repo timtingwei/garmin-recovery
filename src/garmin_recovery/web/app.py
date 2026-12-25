@@ -464,6 +464,32 @@ def create_app(
         body["resp"] = sleep[0]["avg_resp"] if sleep else None
         return body
 
+    @app.post("/api/today/finish")
+    async def finish_today(request: Request) -> Any:
+        """「今天吃完了」（deficit-unify 3.1）：锁定账号时区的今天，忽略任何日期参数。
+        达成 = 记录完整 且 Ĉ 不为 None 且 已吃 ≤ 原始额度 Q₀（安全下限不让人达成）。"""
+        user = current(request)
+        day = today_of(user)
+        en = energy_day(store, user.account_id, day, today=day)
+        raw = en.budget_raw_kcal
+        met = (
+            en.complete
+            and en.projected_burn is not None
+            and raw is not None
+            and en.intake_kcal <= raw
+        )
+        nutrition.finish_day(
+            user.account_id, day, intake_kcal=en.intake_kcal, budget_raw_kcal=raw,
+            projected_burn=en.projected_burn, target_deficit=en.target_deficit, met=met,
+        )  # fmt: skip
+        return nutrition.finish_of(user.account_id, day)
+
+    @app.delete("/api/today/finish")
+    async def unfinish_today(request: Request) -> Any:
+        user = current(request)
+        nutrition.unfinish_day(user.account_id, today_of(user))
+        return {"ok": True}
+
     @app.get("/api/deficit/calendar")
     async def deficit_calendar_api(request: Request, month: str | None = None) -> Any:
         """缺口月历；month 缺省为账号时区本月，格式错误 / 早于 2020-01 / 晚于本月 → 422。"""
