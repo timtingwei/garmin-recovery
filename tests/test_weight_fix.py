@@ -691,7 +691,8 @@ FEEDBACK_KEYS = ("fat_g_today", "eta_gain_days")
 def feedback_world(past_intake: float | None = 2115.0, today_deficit: float | None = 770.0,
                    *, energy_data: bool = True) -> DeficitWorld:  # fmt: skip
     """A：体重恒 75、目标 70.3；D−30 … D−1 中 i % 3 ≠ 0 的日子摄入 past_intake（消耗 2500 →
-    缺口 2500 − past_intake；不连续，校准 k = 1）；今天摄入 = P − today_deficit。"""
+    缺口 2500 − past_intake；不连续，校准 k = 1）；
+    今天摄入 = Ĉ − today_deficit（projected_burn）。"""
     w = DeficitWorld(energy=energy_data)
     ns = w.ns
     for i in range(60, -1, -1):
@@ -726,11 +727,12 @@ def test_feedback_rounding() -> None:
 
 
 def test_feedback_large_deficit() -> None:
-    """极端数值：今天什么都没吃（缺口 = P = 2700）→ 351 克、7.0 天。"""
+    """极端数值：今天什么都没吃（缺口 = Ĉ）。
+    deficit-unify 重写：Ĉ = 1900 + (800 ÷ 1900) × 6600 ÷ 13 + 500 ≈ 2613.77（原 P = 2700）。"""
     w = feedback_world(today_deficit=None)
     e = energy(w)
     p = gf(e, "deficit_today")
-    assert p == pytest.approx(2700.0)
+    assert p == pytest.approx(1900 + (800 / 1900) * (6600 / 13) + 500)
     assert gf(e, "fat_g_today") == round(p / 7.7)
     assert gf(e, "eta_gain_days") == pytest.approx(round(p / 385.0, 1))
 

@@ -256,6 +256,60 @@ try:
             f"校准系数未启用（{e.calibration_for(today - timedelta(days=1))[1]}），实际体重变化还没用来修正消耗"
         )
 
+    # ============================================================ 四、达成判定新旧对照（deficit-unify）
+    print("\n## 四、达成判定：旧口径（P = k×(S'−E) + Ē + r×(E−Ē)）vs 新口径（统一缺口 k×S' − 摄入）")
+    from garmin_recovery.metrics.energy import target_deficit
+
+    e4 = _Energy(store, aid, today - timedelta(days=60 + ETA_DAYS), today)
+    dd_target = target_deficit(e4.rate)
+    r_pct = e4.pct / 100
+    counts = {"旧达成": 0, "新达成": 0, "旧达成→新未达成": 0, "旧未达成→新达成": 0, "待确认": 0}
+    print("日期        完整 摄入  E     Ē     旧缺口 新缺口 旧 新 锁定")
+    for d in e4._past(today, 60):
+        if not e4.complete(d):
+            continue
+        sp, intake = e4.s_prime(d, False), e4.intake(d) or 0.0
+        ex, usual, k = e4.exercise.get(d, 0.0), e4.usual_exercise(d), e4.k(d)
+        old_p = None
+        if sp is not None:
+            old_p = k * (sp - ex) + (ex if usual is None else usual + r_pct * (ex - usual))
+        old_def = None if old_p is None else old_p - intake
+        new_def = e4.deficit(d, None)
+        old_met = old_def is not None and old_def >= dd_target - 1e-9
+        new_met = e4.met(d, today)
+        locked = d in e4.finishes
+        counts["旧达成"] += old_met
+        counts["新达成"] += new_met is True
+        counts["待确认"] += new_met == "pending"
+        counts["旧达成→新未达成"] += old_met and new_met is False
+        counts["旧未达成→新达成"] += (not old_met) and new_met is True
+        mark = {True: "✓", False: "✗", None: "-", "pending": "?"}
+        print(
+            f"{d}  是   {intake:>5.0f} {ex:>5.0f} {fmt(usual, 0):>5} "
+            f"{fmt(None if old_def is None else round(old_def)):>6} "
+            f"{fmt(None if new_def is None else round(new_def)):>6} "
+            f"{mark[old_met]}  {mark[new_met]}  {'锁' if locked else ''}"
+        )
+    print("统计（最近 60 天完整日）：" + "，".join(f"{k} {v}" for k, v in counts.items()))
+    if counts["旧达成→新未达成"]:
+        findings.append(
+            f"最近 60 天有 {counts['旧达成→新未达成']} 天旧口径判达成、新口径判未达成"
+            "（多为休息日：旧口径按平时运动量计消耗）"
+        )
+
+    ex_ = e4.explain(today)
+    cal = ex_["calibration"]
+    print(
+        f"\n预计达成 explain：剩余 {fmt(ex_['remaining_kg'])} kg × 7700 = {fmt(ex_['kcal_needed'], 0)}，"
+        f"加权平均缺口 {fmt(ex_['avg_deficit'], 0)}（计入 {len(ex_['used'])} 天，不计入 {len(ex_['excluded'])} 天）"
+        f" → {ex_['days']} 天；k = {cal['k']:.2f}（{cal['reason'] or '已启用'}），"
+        f"最长连续记全 {cal['longest_run']}/{cal['need']} 天"
+    )
+    if cal["reason"]:
+        findings.append(
+            f"校准未启用：最近 28 天最长连续记全 {cal['longest_run']} 天，需要 {cal['need']} 天"
+        )
+
     # ============================================================ 结论
     print("\n## 自动发现")
     for f in findings or ["（没有发现明显问题）"]:

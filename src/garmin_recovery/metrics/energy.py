@@ -1,5 +1,5 @@
 """热量与体重（纯函数）。公式见 docs/specs/nutrition-weight.md「减重分析」和
-docs/specs/deficit-streak.md（消耗口径、统一口径、连续达成）。"""
+docs/specs/deficit-streak.md（消耗口径、连续达成）、docs/specs/deficit-unify.md（统一缺口、额度）。"""
 
 from __future__ import annotations
 
@@ -116,105 +116,93 @@ def calibration(
     return max(K_MIN, min(K_MAX, k)), None
 
 
-def suggested_intake(
-    avg_burn: float,
-    k: float,
-    weekly_rate_kg: float,
-    sex: str | None,
-    *,
-    extra_exercise_kcal: float = 0.0,
-    eat_back_pct: int = 0,
-) -> tuple[int, bool]:
-    """建议摄入，返回 (kcal, 是否触发安全下限)。
-
-    公式：建议 = round(k × 平均消耗 − 每周目标减重 × 7700 / 7 + 吃回比例 × 额外运动消耗)
-    额外运动消耗 X = max(0, 今天运动消耗 − 平时运动消耗)，由调用方计算；
-    吃回比例 = eat_back_pct / 100。
-    安全下限（在加上吃回之后兜底）：女性（sex = FEMALE，不区分大小写）1200，其他 1500；
-    低于下限时返回下限，正好等于下限不算触发。
-    """
-    kcal = round(
-        k * avg_burn - target_deficit(weekly_rate_kg) + eat_back_pct / 100 * extra_exercise_kcal
-    )
-    floor = _floor(sex)
-    if kcal < floor:
-        return floor, True
-    return int(kcal), False
-
-
 def target_deficit(weekly_rate_kg: float) -> float:
     """每天的目标热量缺口 D = 每周目标减重 × 7700 / 7（0.5 kg/周 → 550 kcal）。"""
     return weekly_rate_kg * KCAL_PER_KG / 7
 
 
-def projected_burn(
-    burn_so_far: float | None,
-    avg_burn: float | None,
-    avg_exercise: float | None,
-    exercise_today: float,
+def projected_burn_today(
+    s_prime: float | None,
+    bmr: float | None,
+    fraction: float | None,
+    exercise: float,
+    avg_nonex_active: float | None,
     k: float,
-    eat_back_pct: int,
-    *,
-    is_today: bool,
 ) -> float | None:
-    """预计全天消耗 P = N + X（docs/specs/deficit-streak.md 1.2）。
+    """今天的预计全天消耗 Ĉ（docs/specs/deficit-unify.md 1.1）。
 
-    S = burn_so_far（修正后消耗 S'；今天为截至目前），B = avg_burn，Ē = avg_exercise，
-    E = exercise_today，r = eat_back_pct / 100：
-        今天        N = k × max(B − Ē, S − E)     （S 为 None 时 N = k × (B − Ē)）
-        过去的日子  N = k × (S − E)                （S 为 None → P = None）
-        计入的运动  X = Ē + r × (E − Ē)            （r = 1 → E；r = 0 → Ē；双向生效）
-    没有 14 天消耗数据（B 或 Ē 为 None）时 X = E；今天 N = k × S（S 也为 None → None），
-    过去的日子 N 不变。
+    M = bmr（当天全天基础代谢），f = fraction（None 按 1），E = exercise，
+    Ā = avg_nonex_active（None 按 0）：
+        已发生的非运动活动  a = max(0, S' − M × f − E)
+        预计全天消耗        Ĉ = k × (M + a + (1 − f) × Ā + E)
+    S' 为 None（今天步数为空）时 Ĉ = k × (M + Ā + E)；M 为 None → None。
+    含义：基础代谢按全天算，非运动活动 = 已发生的 + 剩下时间按平时速度补，运动只算已经做的。
     """
-    s, e = burn_so_far, exercise_today
-    if avg_burn is None or avg_exercise is None:
-        return None if s is None else k * (s if is_today else s - e) + e
-    x = avg_exercise + eat_back_pct / 100 * (e - avg_exercise)
-    if not is_today:
-        return None if s is None else k * (s - e) + x
-    base = avg_burn - avg_exercise
-    return k * (base if s is None else max(base, s - e)) + x
+    if bmr is None:
+        return None
+    abar = avg_nonex_active or 0.0
+    if s_prime is None:
+        return k * (bmr + abar + exercise)
+    f = 1.0 if fraction is None else fraction
+    a = max(0.0, s_prime - bmr * f - exercise)
+    return k * (bmr + a + (1 - f) * abar + exercise)
 
 
-def daily_budget(
-    projected: float | None, weekly_rate_kg: float, sex: str | None
-) -> tuple[int | None, bool]:
-    """今日可吃额度，返回 (额度, 是否触发安全下限)。
+def deficit(burn: float | None, intake: float | None) -> float | None:
+    """统一缺口（deficit-unify 1.2）：缺口 = C − 摄入（正数 = 有缺口）。
 
-    额度 = max(安全下限, round(P − D))，D = 每周目标减重 × 7700 / 7；
-    安全下限：女性（sex = FEMALE，不区分大小写）1200，其他 1500；正好等于下限不算触发。
-    P 为 None → (None, False)。
+    C = 校准后全天消耗（过去的日子 k × S'，今天 Ĉ）；任一为 None → None。
     """
-    if projected is None:
-        return None, False
-    kcal = round(projected - target_deficit(weekly_rate_kg))
+    if burn is None or intake is None:
+        return None
+    return burn - intake
+
+
+def budget(
+    burn: float | None,
+    exercise: float,
+    usual_exercise: float | None,
+    k: float,
+    weekly_rate_kg: float,
+    eat_back_pct: int,
+    sex: str | None,
+) -> tuple[int | None, int | None, bool]:
+    """可吃额度，返回 (Q, Q₀, 是否触发安全下限)（deficit-unify 第 2 节）。
+
+        多做的运动  X⁺ = max(0, E − Ē)             （Ē 为 None → 0）
+        原始额度    Q₀ = round(C − D − (1 − r) × k × X⁺)
+        额度        Q  = max(安全下限, Q₀)
+    C = burn（已乘 k；今天为 Ĉ），D = 每周目标减重 × 7700 / 7，r = eat_back_pct / 100。
+    安全下限：女性（sex = FEMALE，不区分大小写）1200，其他 1500；Q₀ 正好等于下限不算触发。
+    由此 摄入 ≤ Q₀ ⇔ 缺口 ≥ D + (1 − r) × k × X⁺ ≥ D。burn 为 None → (None, None, False)。
+    """
+    if burn is None:
+        return None, None, False
+    q0 = round(
+        burn
+        - target_deficit(weekly_rate_kg)
+        - (1 - eat_back_pct / 100) * k * extra_exercise(exercise, usual_exercise)
+    )
     floor = _floor(sex)
-    if kcal < floor:
-        return floor, True
-    return int(kcal), False
+    if q0 < floor:
+        return floor, int(q0), True
+    return int(q0), int(q0), False
+
+
+def extra_exercise(exercise: float, usual_exercise: float | None) -> float:
+    """多做的运动 X⁺ = max(0, E − Ē)；Ē 为 None → 0。"""
+    return 0.0 if usual_exercise is None else max(0.0, exercise - usual_exercise)
 
 
 def _floor(sex: str | None) -> int:
     return FLOOR_FEMALE if (sex or "").upper() == "FEMALE" else FLOOR_OTHER
 
 
-def deficit_met(
-    projected: float | None, intake: float | None, complete: bool, weekly_rate_kg: float
-) -> bool:
-    """某天是否达到缺口目标（1.4）：记录完整 且 P 不为 None 且 P − 摄入 ≥ D（等于也算）。
-
-    D = 每周目标减重 × 7700 / 7；intake 为 None（没有饮食记录）→ False。
-    """
-    if not complete or projected is None or intake is None:
-        return False
-    return projected - intake >= target_deficit(weekly_rate_kg) - 1e-9
-
-
-def streak(met: Sequence[bool | None]) -> int:
+def streak(met: Sequence[bool | str | None]) -> int:
     """连续达成天数 = 从序列末尾往前数连续 True 的个数。
 
-    序列按日期升序，最后一项为昨天；None = 跳过（不中断也不累计），False 中断。
+    序列按日期升序，最后一项为昨天；None = 跳过（不中断也不累计），False 中断；
+    "pending"（数据还没同步完，deficit-unify 3.2）按 True 计。
     """
     n = 0
     for m in reversed(met):
@@ -226,8 +214,11 @@ def streak(met: Sequence[bool | None]) -> int:
     return n
 
 
-def best_streak(met: Sequence[bool | None]) -> int:
-    """历史最长连续达成 = max(各段连续 True 的长度)；None 跳过，False 中断。"""
+def best_streak(met: Sequence[bool | str | None]) -> int:
+    """历史最长连续达成 = max(各段连续 True 的长度)。
+
+    None 跳过，False 中断，"pending" 按 True 计。
+    """
     best = cur = 0
     for m in met:
         if m is None:

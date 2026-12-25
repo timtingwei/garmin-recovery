@@ -2,6 +2,11 @@
 （docs/specs/deficit-streak.md 第 0–2 节；数据集见 tests/streakworld.py）。
 
 界面（Playwright 冒烟）不在这里；"12 晚时文案显示"只测接口 hrv_nights = 12（文案属 PR B）。
+
+docs/specs/deficit-unify.md 取代了 1.2–1.4（2026-12-25）：今天 Ĉ = k × (M + a + (1 − f) × Ā + E)、
+过去 C = k × S'、额度 Q₀ = round(C − D − (1 − r) × k × X⁺)；昨天、前天 S' 为 None 时 pending
+（计入连续，月历 status = pending）；streak 增加 yesterday_status；kcal 趋势 value = 统一缺口
+（正数 = 缺口）。标注「deficit-unify 重写」的用例按新规格重新计算期望值。
 """
 
 from __future__ import annotations
@@ -15,8 +20,8 @@ from fastapi.testclient import TestClient
 from nutritionworld import linear_weights
 from streakworld import (
     A_BUDGET,
-    A_P_TODAY,
-    A_P_TODAY_FORMULA,
+    A_C_TODAY,
+    A_C_TODAY_FORMULA,
     A_S_FORMULA,
     B_S,
     B_TARGET_D,
@@ -83,25 +88,26 @@ def nov(day: int) -> str:
 
 def test_bmr_formula_used_with_weight_and_profile(w: StreakWorld) -> None:
     """验收（0.2 / 0.4）：体重、身高、出生年份齐全 → bmr_source = formula，bmr_kcal = round(F)；
-    S' 用 F：A 称重 80 kg → F = 1718.75，过去 S' = 2218.75，今天 P = 2018.75 + 100。"""
+    S' 用 F：A 称重 80 kg → F = 1718.75，过去 S' = 2218.75。
+    deficit-unify 重写：今天 Ĉ = 1718.75 + 100 + 0.5 × 300 = 1968.75，过去 C = S'。"""
     w.a_formula()
     e = energy(w.alice())
     assert e["bmr_source"] == "formula"
     assert e["bmr_kcal"] == 1719
     assert is_int(e["bmr_kcal"])
-    assert e["projected_burn"] == pytest.approx(A_P_TODAY_FORMULA)  # 2118.75
+    assert e["projected_burn"] == pytest.approx(A_C_TODAY_FORMULA)  # 1968.75
     past = energy(w.alice(), ago(1))
     assert past["bmr_kcal"] == 1719
-    assert past["projected_burn"] == pytest.approx(A_S_FORMULA)  # (2218.75 − 200) + 200
+    assert past["projected_burn"] == pytest.approx(A_S_FORMULA)  # 2218.75
 
 
 def test_bmr_garmin_when_no_weigh_in(w: StreakWorld) -> None:
-    """验收「没有任何称重 → 用 Garmin 基础代谢，bmr_source = garmin」：
-    过去 S' = 500 + 1800 = 2300，今天 P = 2100 + 100 = 2200。"""
+    """验收「没有任何称重 → 用 Garmin 基础代谢，bmr_source = garmin」：过去 S' = 500 + 1800 = 2300。
+    deficit-unify 重写：今天 Ĉ = 1800 + 100 + 150 = 2050。"""
     e = energy(w.alice())
     assert e["bmr_source"] == "garmin"
     assert is_int(e["bmr_kcal"])
-    assert e["projected_burn"] == pytest.approx(A_P_TODAY)
+    assert e["projected_burn"] == pytest.approx(A_C_TODAY)
     assert energy(w.alice(), ago(1))["projected_burn"] == pytest.approx(2300)
 
 
@@ -116,7 +122,7 @@ def test_bmr_garmin_when_profile_incomplete(
     w.store.upsert(w.a, [profile(*prof)])
     e = energy(w.alice())
     assert e["bmr_source"] == "garmin"
-    assert e["projected_burn"] == pytest.approx(A_P_TODAY)
+    assert e["projected_burn"] == pytest.approx(A_C_TODAY)
 
 
 def test_bmr_uses_trend_weight_of_that_day(w: StreakWorld) -> None:
@@ -124,7 +130,8 @@ def test_bmr_uses_trend_weight_of_that_day(w: StreakWorld) -> None:
 
     D−60 … D−1 每天 80 kg；之后 D 称重 100 kg → D 的趋势 = 80 + 0.25 × 20 = 85，
     F(D) = 1768.75（不是用当天称重 100 的 1918.75）；D−1 仍是 1718.75。
-    今天 P 用的是过去各天自己的 S'，所以也不变（2118.75）。"""
+    deficit-unify 重写：今天 Ĉ 用今天的 M：S' = 100 + 1768.75 × 0.5，a = 100，
+    Ā = 300（过去各天用自己的 M）→ Ĉ = 1768.75 + 100 + 150 = 2018.75。"""
     w.weights(w.a, TZ_A, 60, 1, 80.0)
     c = w.alice()
     before = energy(c, ago(1))
@@ -138,16 +145,17 @@ def test_bmr_uses_trend_weight_of_that_day(w: StreakWorld) -> None:
     e = energy(c)
     assert e["bmr_kcal"] == 1769
     assert e["bmr_source"] == "formula"
-    assert e["projected_burn"] == pytest.approx(A_P_TODAY_FORMULA)
+    assert e["projected_burn"] == pytest.approx(1768.75 + 100 + 150)
 
 
 def test_bmr_age_from_birth_year(w: StreakWorld) -> None:
-    """年龄 = 当天的年份 − 出生年份：出生年份改成 1980（46 岁）→ F 少 50 → 1668.75。"""
+    """年龄 = 当天的年份 − 出生年份：出生年份改成 1980（46 岁）→ F 少 50 → 1668.75。
+    deficit-unify 重写：Ĉ = M + a + 0.5 × Ā 里只有 M 少 50（a、Ā 不变）。"""
     w.a_formula()
     w.store.upsert(w.a, [profile("MALE", 1980, 175.0)])
     e = energy(w.alice())
     assert e["bmr_kcal"] == 1669
-    assert e["projected_burn"] == pytest.approx(A_P_TODAY_FORMULA - 50)
+    assert e["projected_burn"] == pytest.approx(A_C_TODAY_FORMULA - 50)
 
 
 # ================================================================ 0.3 完整度 f 与 S'
@@ -156,18 +164,24 @@ def test_bmr_age_from_birth_year(w: StreakWorld) -> None:
 def test_today_partial_fraction_still_counts(w: StreakWorld) -> None:
     """验收「今天：步数不为空时 S' = active + F × f，f < 0.9 也照常计算」。
 
-    公式 F = 1718.75；今天活动 2000、Garmin bmr 900（f = 0.5）→ S = 2859.375 > B − Ē = 2018.75，
-    P = 2859.375 + 100。"""
+    公式 F = 1718.75；今天活动 2000、Garmin bmr 900（f = 0.5）→ S' = 2859.375。
+    deficit-unify 重写：a = 2859.375 − 859.375 − 0 = 2000，
+    Ĉ = 1718.75 + 2000 + 0.5 × 300 = 3868.75。"""
     w.a_formula()
     w.stats(w.a, D, 20000, 2000, 900)
-    assert energy(w.alice())["projected_burn"] == pytest.approx(2959.375)
+    e = energy(w.alice())
+    assert e["burn_kcal"] == round(2859.375)
+    assert e["projected_burn"] == pytest.approx(3868.75)
 
 
 def test_today_no_steps_burn_is_none(w: StreakWorld) -> None:
-    """规格 0.3：今天步数为空 → S = None → N 只用 B − Ē（活动消耗再大也不计入）。"""
+    """规格 0.3：今天步数为空 → S' = None（活动消耗再大也不计入）。
+    deficit-unify 重写（1.1）：Ĉ = k × (M + Ā + E) = 1718.75 + 300 + 0。"""
     w.a_formula()
     w.stats(w.a, D, None, 5000, 900)
-    assert energy(w.alice())["projected_burn"] == pytest.approx(A_P_TODAY_FORMULA)
+    e = energy(w.alice())
+    assert e["burn_kcal"] is None
+    assert e["projected_burn"] == pytest.approx(1718.75 + 300)
 
 
 def test_b_ref_median_of_prior_14_days_with_steps(w: StreakWorld) -> None:
@@ -175,7 +189,8 @@ def test_b_ref_median_of_prior_14_days_with_steps(w: StreakWorld) -> None:
 
     D−1 … D−14 中 D−2、D−9 步数为空（bmr 9000），其余 12 天 bmr：1600 ×5、1700、1900、2600 ×5
     → 中位数 1800（平均 2050；含步数为空的日子 2250；含 D−15 … 的 1000 会更低）。
-    今天活动 2000、Garmin bmr 1440 → f = 0.8，S = 2000 + 1718.75 × 0.8 = 3375，P = 3375 + 100。"""
+    今天活动 2000、Garmin bmr 1440 → f = 0.8，S' = 2000 + 1718.75 × 0.8 = 3375。
+    deficit-unify 重写：改为直接核对 burn_kcal = round(S')（Ĉ 还含 Ā，与 b_ref 无直接关系）。"""
     w.a_formula()
     bmr = {1: 1600, 3: 2600, 4: 1600, 5: 2600, 6: 1700, 7: 2600, 8: 1600, 10: 1900, 11: 2600,
            12: 1600, 13: 2600, 14: 1600}  # fmt: skip
@@ -186,7 +201,7 @@ def test_b_ref_median_of_prior_14_days_with_steps(w: StreakWorld) -> None:
     for i in (2, 9):
         w.stats(w.a, ago(i), None, 500, 9000)
     w.stats(w.a, D, 20000, 2000, 1440)
-    assert energy(w.alice())["projected_burn"] == pytest.approx(3475.0)
+    assert energy(w.alice())["burn_kcal"] == 3375
 
 
 @pytest.mark.parametrize(("bmr", "has_data"), [(1619, False), (1620, True)])
@@ -194,7 +209,8 @@ def test_past_day_fraction_threshold(w: StreakWorld, bmr: int, has_data: bool) -
     """验收「过去的日子：f < 0.9 → None（半天数据的回归用例）；f = 0.9 → 有数据」。
 
     b_ref = 1800：1619 → f ≈ 0.8994；1620 → f = 0.9，S' = 500 + 1718.75 × 0.9 = 2046.875。
-    有饮食记录（1400）时月历为 no_data / met。"""
+    有饮食记录（1400）时月历为 pending / met（deficit-unify 3.4：昨天没有数据 → pending，
+    原 no_data）。"""
     w.a_formula()
     w.ns.set_goal(w.a, None, 0.5)
     w.stats(w.a, ago(1), 8000, 500, bmr)
@@ -211,7 +227,7 @@ def test_past_day_fraction_threshold(w: StreakWorld, bmr: int, has_data: bool) -
                     "burn_kcal"):  # fmt: skip
             assert e[key] is None, key
         assert (e["steps_equiv"], e["walk_minutes"]) == (0, 0)  # 澄清 4
-        assert day["status"] == "no_data"
+        assert day["status"] == "pending"
         assert day["intake"] == pytest.approx(1400)  # 澄清 6
         assert day["projected_burn"] is None
         assert day["deficit"] is None
@@ -226,8 +242,9 @@ def no_steps_regression(w: StreakWorld) -> None:
 
 def test_regression_no_steps_day_has_no_burn(w: StreakWorld) -> None:
     """验收「过去的日子：步数为空 → S' = None（回归用例：步数空、活动 0、bmr = ref → 没有消耗数据，
-    不计入 B、k、ETA、月历）」：该天 P 等都为 None；今天的 B、Ē 不含该天（仍为 2300 / 200 →
-    P = 2200；若计入 S' = 1800 会得到 ≈ 2171.4）；月历里记录完整也是 no_data。"""
+    不计入 B、k、ETA、月历）」：该天 C 等都为 None。
+    deficit-unify 重写：今天的 Ā 不含该天（仍为 300 → Ĉ = 2050；若计入 S' = 1800，Ā ≈ 278.6）；
+    该天是昨天 → 月历 pending（3.4，原 no_data）。"""
     no_steps_regression(w)
     w.ns.set_goal(w.a, None, 0.5)
     w.logs(w.a, {1: 1500.0})
@@ -235,9 +252,9 @@ def test_regression_no_steps_day_has_no_burn(w: StreakWorld) -> None:
     e = energy(c, ago(1))
     for key in ("projected_burn", "suggested_kcal", "remaining_kcal", "deficit_today"):
         assert e[key] is None, key
-    assert energy(c)["projected_burn"] == pytest.approx(A_P_TODAY)
+    assert energy(c)["projected_burn"] == pytest.approx(A_C_TODAY)
     day = by_day(calendar(c, "2026-11"))[nov(19)]
-    assert day["status"] == "no_data"
+    assert day["status"] == "pending"
     assert day["deficit"] is None
 
 
@@ -320,14 +337,15 @@ def test_eta_kcal_trend_calendar_use_s_prime(key: str) -> None:
 
 
 def test_s_prime_shift_values() -> None:
-    """S' 变化 300 → 平均缺口、kcal 趋势完整日的值、月历过去日子的预计消耗都变化 300（k = 1）。"""
+    """S' 变化 300 → 平均缺口、kcal 趋势完整日的值、月历过去日子的预计消耗都变化 300（k = 1）。
+    deficit-unify 重写：kcal 趋势 value = S' − 摄入（统一缺口，原来是 摄入 − S'）。"""
     base = s_prime_outputs(variant_world("base", consecutive=False))
     active = s_prime_outputs(variant_world("active", consecutive=False))
     assert active["avg_deficit"] - base["avg_deficit"] == pytest.approx(300, abs=0.01)
     pts = zip(active["kcal_points"], base["kcal_points"], strict=True)
     pairs = [(a["value"], b["value"]) for a, b in pts if b["value"] is not None]
     assert len(pairs) >= 10
-    assert all(b - a == pytest.approx(300, abs=0.01) for a, b in pairs)  # value = 摄入 − S'
+    assert all(a - b == pytest.approx(300, abs=0.01) for a, b in pairs)  # value = S' − 摄入
     past = [(a, b) for a, b in zip(active["calendar"], base["calendar"], strict=True)
             if b["status"] in ("met", "near", "missed")]  # fmt: skip
     assert len(past) >= 5
@@ -339,32 +357,34 @@ def test_s_prime_shift_values() -> None:
 
 
 def test_today_unified_formula(w: StreakWorld) -> None:
-    """验收「今天：P = k × max(B − Ē, S − E) + Ē + r × (E − Ē)」（接口层）：B = 2300、Ē = 200、
-    E = 0、r = 0.5 → P = 2200，额度 1650，extra = E − Ē = −200，eat_back = −100。"""
+    """deficit-unify 重写（1.1、2）：今天 Ĉ = 1800 + 100 + 0.5 × 300 + 0 = 2050；E = 0 ≤ Ē = 200 →
+    额度 round(2050 − 550) = 1500（= 男性下限，不算触发）；extra = E − Ē = −200（只用于显示），
+    eat_back = 0（原 P = 2200、额度 1650、eat_back = −100）。"""
     e = energy(w.alice())
-    assert e["projected_burn"] == pytest.approx(A_P_TODAY)
+    assert e["projected_burn"] == pytest.approx(A_C_TODAY)
     assert e["suggested_kcal"] == A_BUDGET
     assert e["floor_applied"] is False
     assert e["target_deficit"] == pytest.approx(TARGET_D)
     assert e["extra_exercise_kcal"] == pytest.approx(-200)
-    assert e["eat_back_kcal"] == pytest.approx(-100)
+    assert e["eat_back_kcal"] == pytest.approx(0)
     assert e["intake_kcal"] == 0
     assert e["remaining_kcal"] == pytest.approx(A_BUDGET)
-    assert e["deficit_today"] == pytest.approx(A_P_TODAY)
+    assert e["deficit_today"] == pytest.approx(A_C_TODAY)
     assert e["remaining_deficit"] == pytest.approx(0)
     assert (e["steps_equiv"], e["walk_minutes"]) == (0, 0)
 
 
 def test_regression_over_shows_only_excess(w: StreakWorld) -> None:
     """验收「回归用例（虚构数值）：Ē = 200、E = 0、r = 0.5、已吃接近旧建议摄入 → 显示超出，
-    不同时出现'还可以吃'和'还差'」：旧建议 1750，已吃 1700 → 还可以吃 −50（超出），
-    预计缺口 500，步行 50 ÷ 0.0625 = 800 步、8 分钟。"""
+    不同时出现'还可以吃'和'还差'」。deficit-unify 重写：额度 1500，
+    已吃 1700 → 还可以吃 −200（超出），
+    缺口 2050 − 1700 = 350，还差 200，步行 200 ÷ 0.0625 = 3200 步、32 分钟。"""
     w.ns.add_log(w.a, D, "lunch", "x", 1700.0)
     e = energy(w.alice())
-    assert e["remaining_kcal"] == pytest.approx(-50)
-    assert e["deficit_today"] == pytest.approx(500)
-    assert e["remaining_deficit"] == pytest.approx(50)
-    assert (e["steps_equiv"], e["walk_minutes"]) == (800, 8)
+    assert e["remaining_kcal"] == pytest.approx(-200)
+    assert e["deficit_today"] == pytest.approx(350)
+    assert e["remaining_deficit"] == pytest.approx(200)
+    assert (e["steps_equiv"], e["walk_minutes"]) == (3200, 32)
     assert not (e["remaining_kcal"] >= 0 and e["deficit_today"] < e["target_deficit"])
 
 
@@ -379,39 +399,38 @@ def test_today_remaining_plus_target_equals_deficit(w: StreakWorld, intake: floa
     assert e["deficit_today"] == pytest.approx(e["projected_burn"] - intake)
 
 
-@pytest.mark.parametrize(
-    ("pct", "p", "budget"),
-    [(0, 2300.0, 1750), (25, 2250.0, 1700), (50, 2200.0, 1650), (75, 2150.0, 1600),
-     (100, 2100.0, 1550)],
-)  # fmt: skip
-def test_today_eat_back_pct_two_way(w: StreakWorld, pct: int, p: float, budget: int) -> None:
-    """验收「r = 1 时 X = E；r = 0 时 X = Ē；E < Ē 时 X < Ē（双向生效）」（接口层）：
-    今天没运动（E = 0 < Ē = 200），比例越高扣得越多。"""
+@pytest.mark.parametrize("pct", [0, 25, 50, 75, 100])
+def test_today_eat_back_pct_rest_day(w: StreakWorld, pct: int) -> None:
+    """deficit-unify 重写（第 2 节，取代「吃回双向生效」）：今天没运动（E = 0 < Ē = 200），
+    吃回比例不影响 Ĉ 和额度：Ĉ = 2050、额度 1500、eat_back = 0；extra = −200 只用于显示。"""
     c = w.alice()
     put_goal(c, eat_back_pct=pct)
     e = energy(c)
-    assert e["projected_burn"] == pytest.approx(p)
-    assert e["suggested_kcal"] == budget
-    assert e["eat_back_kcal"] == pytest.approx(-200 * pct / 100)
+    assert e["projected_burn"] == pytest.approx(A_C_TODAY)
+    assert e["suggested_kcal"] == A_BUDGET
+    assert e["eat_back_kcal"] == pytest.approx(0)
     assert e["extra_exercise_kcal"] == pytest.approx(-200)
 
 
 def test_today_more_exercise_adds(w: StreakWorld) -> None:
-    """今天运动 500（> Ē = 200）：extra = 300，eat_back = 150，P = 2100 + 200 + 150 = 2450。"""
+    """今天运动 500（> Ē = 200）：extra = 300，eat_back = 0.5 × 300 = 150。
+    deficit-unify 重写：a = max(0, 1000 − 900 − 500) = 0，Ĉ = 1800 + 0 + 150 + 500 = 2450；
+    额度 = round(2450 − 550 − (1 − 0.5) × 300) = 1750（原 1900）。"""
     w.store.upsert(w.a, [act("a-today", D, TZ_A, 9, 500)])
     e = energy(w.alice())
     assert e["extra_exercise_kcal"] == pytest.approx(300)
     assert e["eat_back_kcal"] == pytest.approx(150)
     assert e["projected_burn"] == pytest.approx(2450)
-    assert e["suggested_kcal"] == 1900
+    assert e["suggested_kcal"] == 1750
 
 
 def test_today_safety_floor_deficit_still_on_p(w: StreakWorld) -> None:
-    """规格 1.2：安全下限触发时，还可以吃按额度计算，预计缺口仍按 P 计算；
+    """规格 1.2：安全下限触发时，还可以吃按额度计算，缺口仍按 Ĉ 计算；
     验收「步行建议只在还可以吃 < 0 时非 0」。
 
-    每周 1 kg → D = 1100，round(2200 − 1100) = 1100 < 1500 → 额度 1500（触发）。
-    已吃 1400：还可以吃 100（不给步行建议，虽然离目标缺口还差 300）；
+    每周 1 kg → D = 1100，round(2050 − 1100) = 950 < 1500 → 额度 1500（触发）。
+    已吃 1400：还可以吃 100（不给步行建议），缺口 650，还差 450（deficit-unify 重写，
+    原 800 / 300）；
     已吃 1600：超出 100 → 1600 步。"""
     c = w.alice()
     put_goal(c, weekly_rate_kg=1.0)
@@ -419,8 +438,8 @@ def test_today_safety_floor_deficit_still_on_p(w: StreakWorld) -> None:
     e = energy(c)
     assert (e["suggested_kcal"], e["floor_applied"]) == (1500, True)
     assert e["remaining_kcal"] == pytest.approx(100)
-    assert e["deficit_today"] == pytest.approx(800)
-    assert e["remaining_deficit"] == pytest.approx(300)
+    assert e["deficit_today"] == pytest.approx(650)
+    assert e["remaining_deficit"] == pytest.approx(450)
     assert (e["steps_equiv"], e["walk_minutes"]) == (0, 0)
     w.ns.add_log(w.a, D, "snack", "y", 200.0)
     e = energy(c)
@@ -429,31 +448,34 @@ def test_today_safety_floor_deficit_still_on_p(w: StreakWorld) -> None:
 
 
 def test_today_without_history() -> None:
-    """验收「没有 14 天消耗数据：今天 P = k × S + E」与「kcal_per_step 缺失时用 0.04」（接口层）。
+    """「kcal_per_step 缺失时用 0.04」（接口层）。
 
-    没有过去的数据：b_ref 用当天的值（f = 1），S = 100 + 900 = 1000；今天运动 300 → P = 1300；
-    额度 round(750) → 安全下限 1500；Ē 无法计算 → extra 为 None。已吃 1700 → 超出 200 → 5000 步。"""
+    没有过去的数据：b_ref 用当天的值（f = 1），S' = 100 + 900 = 1000；今天运动 300。
+    deficit-unify 重写：M = 900，a = max(0, 1000 − 900 − 300) = 0，Ā 按 0 → Ĉ = 900 + 300 = 1200
+    （原 P = k × S + E = 1300）；额度 round(650) → 安全下限 1500；Ē 无法计算 → extra 为 None。
+    已吃 1700 → 超出 200 → 5000 步。"""
     w = StreakWorld(a_history=False)
     w.store.upsert(w.a, [act("a-today", D, TZ_A, 9, 300)])
     w.ns.add_log(w.a, D, "lunch", "x", 1700.0)
     e = energy(w.alice())
-    assert e["projected_burn"] == pytest.approx(1300)
+    assert e["projected_burn"] == pytest.approx(1200)
     assert (e["suggested_kcal"], e["floor_applied"]) == (1500, True)
     assert e["extra_exercise_kcal"] is None
     assert e["remaining_kcal"] == pytest.approx(-200)
-    assert e["deficit_today"] == pytest.approx(-400)
+    assert e["deficit_today"] == pytest.approx(-500)
     assert (e["steps_equiv"], e["walk_minutes"]) == (5000, 50)
 
 
 def test_today_without_history_or_stats_steps_zero() -> None:
-    """澄清 4：P 为 None 时 steps_equiv / walk_minutes 精确为 0。"""
+    """澄清 4：Ĉ 为 None 时 steps_equiv / walk_minutes 精确为 0。
+    deficit-unify 重写：Ē 为 None → X⁺ = 0 → eat_back = 0（第 2 节，原为 None）。"""
     w = StreakWorld(a_history=False, a_today=False)
     w.ns.add_log(w.a, D, "lunch", "x", 1700.0)
     e = energy(w.alice())
     assert e["projected_burn"] is None
     assert (e["steps_equiv"], e["walk_minutes"]) == (0, 0)
     assert e["extra_exercise_kcal"] is None
-    assert e["eat_back_kcal"] is None
+    assert e["eat_back_kcal"] == pytest.approx(0)
 
 
 def test_today_without_history_or_stats() -> None:
@@ -469,16 +491,17 @@ def test_today_without_history_or_stats() -> None:
 
 
 def test_past_day_formula(w: StreakWorld) -> None:
-    """验收「过去的日子：P = k × (S − E) + Ē + r × (E − Ē)」（接口层）：D−1 再加一条 400 的运动 →
-    E = 600、Ē = 200、S = 2300 → P = 1700 + 200 + 0.5 × 400 = 2100，额度 1550；已吃 1500。"""
+    """deficit-unify 重写（1.1、2）：过去的日子 C = k × S' = 2300（不再另加运动）；D−1 再加一条 400
+    的运动 → E = 600、Ē = 200、X⁺ = 400 → 额度 round(2300 − 550 − 0.5 × 400) = 1550；已吃 1500 →
+    缺口 800（原 P = 2100、缺口 600）。"""
     w.store.upsert(w.a, [act("a-ex-1b", ago(1), TZ_A, 18, 400)])
     w.ns.add_log(w.a, ago(1), "lunch", "x", 1500.0)
     e = energy(w.alice(), ago(1))
-    assert e["projected_burn"] == pytest.approx(2100)
+    assert e["projected_burn"] == pytest.approx(2300)
     assert e["suggested_kcal"] == 1550
     assert e["extra_exercise_kcal"] == pytest.approx(400)
     assert e["eat_back_kcal"] == pytest.approx(200)
-    assert e["deficit_today"] == pytest.approx(600)
+    assert e["deficit_today"] == pytest.approx(800)
     assert e["remaining_kcal"] == pytest.approx(50)
     assert (e["steps_equiv"], e["walk_minutes"]) == (0, 0)
 
@@ -510,7 +533,7 @@ def test_streak_current_best_yesterday(w: StreakWorld) -> None:
     最长 D−10 … D−6 = 5。"""
     setup_streak_a(w)
     s = streak_of(w.alice())
-    assert s == {"current": 3, "yesterday_met": True, "best": 5}
+    assert s == {"current": 3, "yesterday_met": True, "best": 5, "yesterday_status": "met"}
     assert is_int(s["current"]) and is_int(s["best"])
 
 
@@ -528,18 +551,20 @@ def test_streak_excludes_today(w: StreakWorld) -> None:
 @pytest.mark.parametrize(
     ("i", "expected"),
     [
-        (1, {"current": 2, "yesterday_met": True, "best": 5}),
-        (2, {"current": 1, "yesterday_met": False, "best": 5}),  # 昨天 P 为 None
-        (5, {"current": 5, "yesterday_met": True, "best": 5}),
-        (6, {"current": 4, "yesterday_met": True, "best": 4}),  # best 不含今天（D−6）
-        (11, {"current": 3, "yesterday_met": True, "best": 3}),
-        (12, {"current": 2, "yesterday_met": True, "best": 2}),
-        (15, {"current": 0, "yesterday_met": False, "best": 0}),  # 昨天 missed
+        # deficit-unify 重写：D−3（S' 为 None）是 D−1 的前天、D−2 的昨天 → pending，计入连续
+        (1, {"current": 3, "yesterday_met": True, "best": 5, "yesterday_status": "met"}),
+        (2, {"current": 2, "yesterday_met": False, "best": 5, "yesterday_status": "pending"}),
+        (5, {"current": 5, "yesterday_met": True, "best": 5, "yesterday_status": "met"}),
+        (6, {"current": 4, "yesterday_met": True, "best": 4, "yesterday_status": "met"}),
+        (11, {"current": 3, "yesterday_met": True, "best": 3, "yesterday_status": "met"}),
+        (12, {"current": 2, "yesterday_met": True, "best": 2, "yesterday_status": "met"}),
+        (15, {"current": 0, "yesterday_met": False, "best": 0, "yesterday_status": "missed"}),
     ],
 )
 def test_streak_date_param_is_today(w: StreakWorld, i: int, expected: dict[str, Any]) -> None:
     """验收「/api/today?date=X 的 streak 以 X 为今天」「best 不含今天」
-    「yesterday_met 与 1.4 一致（昨天 P 为 None 时为 false）」。"""
+    「yesterday_met 与 1.4 一致（昨天 P 为 None 时为 false）」。
+    deficit-unify 重写：加 yesterday_status；昨天、前天 S' 为 None → pending（计入 current）。"""
     setup_streak_a(w)
     assert streak_of(w.alice(), ago(i)) == expected
 
@@ -775,15 +800,21 @@ def test_isolation_energy_bmr_and_streak(w: StreakWorld) -> None:
     alice, bob = w.alice(), w.bob()
     ea, eb = energy(alice), energy(bob)
     assert ea["bmr_source"] == "garmin"
-    assert ea["projected_burn"] == pytest.approx(A_P_TODAY)
+    assert ea["projected_burn"] == pytest.approx(A_C_TODAY)
     assert eb["bmr_source"] == "formula"
     assert eb["bmr_kcal"] == 1240
-    assert eb["projected_burn"] == pytest.approx(B_S)  # Ē = E = 0
+    # deficit-unify 重写：B 今天 f = 100 ÷ 1300，S' = 20 + 1240.25 × f，a = 20，Ā = 300 →
+    # Ĉ = 1240.25 + 20 + (1 − f) × 300；额度 round(Ĉ − 275) = 1262（原 P = 1540.25、额度 1265）
+    f = 100 / 1300
+    eb_c = 1240.25 + 20 + (1 - f) * 300
+    assert eb["projected_burn"] == pytest.approx(eb_c)
     assert eb["target_deficit"] == pytest.approx(B_TARGET_D)
-    assert (eb["suggested_kcal"], eb["floor_applied"]) == (1265, False)
-    assert ea["streak"] == {"current": 3, "yesterday_met": True, "best": 5}
+    assert (eb["suggested_kcal"], eb["floor_applied"]) == (round(eb_c - 275), False)
+    assert ea["streak"] == {"current": 3, "yesterday_met": True, "best": 5,
+                            "yesterday_status": "met"}  # fmt: skip
     # B：D−1 达标（340.25 ≥ 275），D−2 接近（240.25），D−3、D−4 达标
-    assert eb["streak"] == {"current": 1, "yesterday_met": True, "best": 2}
+    assert eb["streak"] == {"current": 1, "yesterday_met": True, "best": 2,
+                            "yesterday_status": "met"}  # fmt: skip
 
 
 def test_isolation_calendar(w: StreakWorld) -> None:
@@ -812,7 +843,7 @@ def test_no_goal_account_still_works(w: StreakWorld) -> None:
         e = body["energy"]
         assert e["target_deficit"] == pytest.approx(TARGET_D)
         assert e["projected_burn"] is not None
-        assert set(e["streak"]) == {"current", "yesterday_met", "best"}
+        assert set(e["streak"]) == {"current", "yesterday_met", "best", "yesterday_status"}
         r = c.get("/api/deficit/calendar")
         assert r.status_code == 200, r.text
 
@@ -845,7 +876,7 @@ def test_today_old_fields_kept_with_types(w: StreakWorld) -> None:
     assert e["calibration_reason"] is None or isinstance(e["calibration_reason"], str)
     assert e["bmr_source"] in ("formula", "garmin")
     s = e["streak"]
-    assert set(s) == {"current", "yesterday_met", "best"}
+    assert set(s) == {"current", "yesterday_met", "best", "yesterday_status"}  # deficit-unify
     assert is_int(s["current"]) and is_int(s["best"]) and isinstance(s["yesterday_met"], bool)
     assert "hrv_nights" in body["recovery"]
 
@@ -854,7 +885,8 @@ def test_streak_shape_with_no_history() -> None:
     """边界：没有任何数据的账号 → streak = {0, False, 0}，月历 200。"""
     w = StreakWorld(a_history=False, a_today=False)
     c = w.alice()
-    assert energy(c)["streak"] == {"current": 0, "yesterday_met": False, "best": 0}
+    assert energy(c)["streak"] == {"current": 0, "yesterday_met": False, "best": 0,
+                                   "yesterday_status": "skipped"}  # fmt: skip
     cal = calendar(c, "2026-11")
     assert cal["summary"]["met_days"] == 0
     assert len(cal["days"]) == 30
@@ -874,16 +906,17 @@ def test_bob_today_in_london(w: StreakWorld) -> None:
 def test_garmin_mode_today_partial_uses_b_ref() -> None:
     """澄清 1：garmin 模式 S' = active + b_ref × f，bmr_kcal = round(b_ref)。
 
-    A 没有称重，b_ref = 1800；今天活动 2000、Garmin bmr 900 → f = 0.5，S = 2000 + 900 = 2900
-    （若误用当天 bmr：2000 + 900 × 0.5 = 2450）；N = max(2100, 2900) = 2900，P = 3000。
-    澄清 2：burn_kcal = round(S') = 2900。"""
+    A 没有称重，b_ref = 1800；今天活动 2000、Garmin bmr 900 → f = 0.5，S' = 2000 + 900 = 2900
+    （若误用当天 bmr：2000 + 900 × 0.5 = 2450）。澄清 2：burn_kcal = round(S') = 2900。
+    deficit-unify 重写：a = 2900 − 900 − 0 = 2000，
+    Ĉ = 1800 + 2000 + 0.5 × 300 = 3950（原 3000）。"""
     w = StreakWorld()
     w.stats(w.a, D, 20000, 2000, 900)
     e = energy(w.alice())
     assert e["bmr_source"] == "garmin"
     assert e["bmr_kcal"] == 1800
     assert e["burn_kcal"] == 2900
-    assert e["projected_burn"] == pytest.approx(3000)
+    assert e["projected_burn"] == pytest.approx(3950)
 
 
 def test_garmin_mode_default_today_burn_and_bmr(w: StreakWorld) -> None:
@@ -897,9 +930,9 @@ def test_garmin_mode_default_today_burn_and_bmr(w: StreakWorld) -> None:
 def test_garmin_mode_bmr_above_b_ref_capped(w: StreakWorld) -> None:
     """澄清 1：当天 Garmin bmr > b_ref 时 f = 1，S' = active + b_ref（不是 active + 当天 bmr）。
 
-    过去 D−1：Garmin bmr 2500 > b_ref 1800 → S' = 500 + 1800 = 2300（不是 3000），
-    P = (2300 − 200) + 200 = 2300；bmr_kcal = 1800。
-    今天：活动 2000、Garmin bmr 2500 → S = 3800，N = 3800，P = 3900。"""
+    过去 D−1：Garmin bmr 2500 > b_ref 1800 → S' = 500 + 1800 = 2300（不是 3000），C = 2300；
+    bmr_kcal = 1800。今天：活动 2000、Garmin bmr 2500 → S' = 3800。
+    deficit-unify 重写：今天 f = 1 且 S' ≥ M + E → Ĉ = S' = 3800（原 3900）。"""
     w.stats(w.a, ago(1), 8000, 500, 2500)
     w.stats(w.a, D, 20000, 2000, 2500)
     c = w.alice()
@@ -910,7 +943,7 @@ def test_garmin_mode_bmr_above_b_ref_capped(w: StreakWorld) -> None:
     e = energy(c)
     assert e["bmr_kcal"] == 1800
     assert e["burn_kcal"] == 3800
-    assert e["projected_burn"] == pytest.approx(3900)
+    assert e["projected_burn"] == pytest.approx(3800)
 
 
 def test_burn_kcal_is_rounded_s_prime_formula(w: StreakWorld) -> None:
@@ -1025,14 +1058,15 @@ def test_streak_best_ignores_runs_older_than_365_days() -> None:
     """Codex P2 / 规格 3.2：best = 今天之前 365 天里的最长连续。
     只在 D−400、D−399 达标，最近一年没有饮食记录 → best = 0，current = 0。"""
     s = energy(old_logs_world([400, 399]).alice())["streak"]
-    assert s == {"current": 0, "yesterday_met": False, "best": 0}
+    # deficit-unify：有饮食记录的账号，昨天没有记录 → 记录不完整 → missed
+    assert s == {"current": 0, "yesterday_met": False, "best": 0, "yesterday_status": "missed"}
 
 
 def test_streak_best_365_day_boundary() -> None:
     """边界：D−367 … D−364 连续达标 4 天；today−365 计入、today−366 不计入 → best = 2
     （D−365、D−364）。"""
     s = energy(old_logs_world([367, 366, 365, 364]).alice())["streak"]
-    assert s == {"current": 0, "yesterday_met": False, "best": 2}
+    assert s == {"current": 0, "yesterday_met": False, "best": 2, "yesterday_status": "missed"}
 
 
 # ================================================================ 验收补充（/verify）
@@ -1041,9 +1075,21 @@ def test_streak_best_365_day_boundary() -> None:
 @pytest.mark.parametrize(
     ("intake", "flag", "expected"),
     [
-        (1700.0, False, {"current": 1, "yesterday_met": True, "best": 1}),
-        (1900.0, False, {"current": 0, "yesterday_met": False, "best": 0}),  # near
-        (1000.0, True, {"current": 0, "yesterday_met": False, "best": 0}),  # 没记全
+        (
+            1700.0,
+            False,
+            {"current": 1, "yesterday_met": True, "best": 1, "yesterday_status": "met"},
+        ),
+        (
+            1900.0,
+            False,
+            {"current": 0, "yesterday_met": False, "best": 0, "yesterday_status": "missed"},
+        ),  # near
+        (
+            1000.0,
+            True,
+            {"current": 0, "yesterday_met": False, "best": 0, "yesterday_status": "missed"},
+        ),  # 没记全
     ],
 )
 def test_streak_first_log_is_yesterday(
@@ -1059,13 +1105,14 @@ def test_streak_first_log_is_yesterday(
 
 def test_garmin_mode_no_history_b_ref_is_own_value() -> None:
     """规格 0.3 / 澄清 1：没有任何历史时 b_ref 用当天的 Garmin bmr（900）→ f = 1，
-    S' = 100 + 900 = 1000，bmr_kcal = round(b_ref) = 900，bmr_source = garmin。"""
+    S' = 100 + 900 = 1000，bmr_kcal = round(b_ref) = 900，bmr_source = garmin。
+    deficit-unify：Ĉ = 900 + a（100）+ 0 + 0 = 1000（f = 1，数值不变）。"""
     w = StreakWorld(a_history=False)
     e = energy(w.alice())
     assert e["bmr_source"] == "garmin"
     assert e["bmr_kcal"] == 900
     assert e["burn_kcal"] == 1000
-    assert e["projected_burn"] == pytest.approx(1000)  # 没有 14 天数据：k × S + E（E = 0）
+    assert e["projected_burn"] == pytest.approx(1000)
 
 
 def test_food_energy_has_same_streak_and_bmr(w: StreakWorld) -> None:
@@ -1078,7 +1125,8 @@ def test_food_energy_has_same_streak_and_bmr(w: StreakWorld) -> None:
         fe, te = r.json()["energy"], energy(c, day)
         for key in ("streak", "bmr_kcal", "bmr_source", "burn_kcal"):
             assert fe[key] == te[key], (day, key)
-    assert energy(c, ago(5))["streak"] == {"current": 5, "yesterday_met": True, "best": 5}
+    assert energy(c, ago(5))["streak"] == {"current": 5, "yesterday_met": True, "best": 5,
+                                           "yesterday_status": "met"}  # fmt: skip
 
 
 @pytest.mark.parametrize(("i", "expected"), [(30, 1), (31, 0), (1, 1)])

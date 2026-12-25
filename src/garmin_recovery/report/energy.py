@@ -11,16 +11,18 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from garmin_recovery.metrics.energy import (
+    KCAL_PER_KG,
     adjusted_burn,
     best_streak,
     bmr_mifflin,
+    budget,
     calibration,
-    daily_budget,
     day_fraction,
-    deficit_met,
+    deficit,
     ema,
     eta_days,
-    projected_burn,
+    extra_exercise,
+    projected_burn_today,
     streak,
     target_deficit,
     walk_equivalent,
@@ -40,6 +42,8 @@ HISTORY_DAYS = 30
 BEST_DAYS = 365  # 历史最长连续只看今天之前 365 天
 NEAR_RATIO = 0.7  # 月历"接近达标"：预计缺口 ≥ 0.7 × D
 EPS = 1e-9
+PENDING_DAYS = 2  # 昨天、前天的手表数据可能还没同步完 → 待确认（deficit-unify 3.2）
+CAL_NEED_DAYS = 14  # 校准需要的连续记全天数（metrics.energy.calibration 的 min_days）
 
 
 @dataclass(frozen=True)
@@ -73,6 +77,10 @@ class EnergyDay:
     # weight-fix 6.2：每日反馈（只对今天计算）
     fat_g_today: int | None = None
     eta_gain_days: float | None = None
+    # deficit-unify：原始额度 Q₀、"今天吃完了"锁定、全天消耗拆分
+    budget_raw_kcal: int | None = None
+    finish: dict[str, Any] | None = None
+    burn_breakdown: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -226,6 +234,8 @@ class _Energy:
         for r in self.ns.logs_between(account_id, lo, end):
             self.logs.setdefault(date.fromisoformat(r["day"]), []).append(r)
         self.flagged = {date.fromisoformat(d) for d in self.ns.incomplete_days(account_id)}
+        fins = self.ns.finishes_between(account_id, lo, end)
+        self.finishes = {date.fromisoformat(d): f for d, f in fins.items()}
         prof = store.query(account_id, "profile")
         p = prof[0] if prof else {}
         self.sex = p.get("sex")
@@ -328,55 +338,126 @@ class _Energy:
         usual = self.usual_exercise(day)
         return None if usual is None else self.exercise.get(day, 0.0) - usual
 
-    def projected(self, day: date, today: date | None, k: float) -> float | None:
-        """预计全天消耗 P（见 metrics.energy.projected_burn）；day == today 时按今天估算。"""
-        is_today = day == today
-        return projected_burn(
-            self.s_prime(day, is_today),
-            self.avg_burn(day),
-            self.usual_exercise(day),
+    def fraction(self, day: date) -> float | None:
+        r = self.stats.get(day)
+        return None if r is None else day_fraction(r["bmr_kcal"], self.b_ref(day))
+
+    def k(self, day: date) -> float:
+        return self.calibration_for(day)[0]
+
+    def avg_nonex_active(self, day: date) -> float | None:
+        """平时非运动活动消耗 Ā：过去 14 天有消耗数据的日子 max(0, S' − M − E) 的平均。"""
+        vals = []
+        for d in self._burn_days(day):
+            sp, m = self.s_prime(d, False), self.bmr(d)[0]
+            if sp is not None and m is not None:
+                vals.append(max(0.0, sp - m - self.exercise.get(d, 0.0)))
+        return sum(vals) / len(vals) if vals else None
+
+    # ------------------------------------------------------------ 统一口径（deficit-unify 1、2）
+    def burn(self, day: date, today: date | None) -> float | None:
+        """校准后全天消耗：过去的日子 C = k × S'；
+        今天为预计 Ĉ（metrics.energy.projected_burn_today）。"""
+        k = self.k(day)
+        if day == today:
+            return projected_burn_today(
+                self.s_prime(day, True),
+                self.bmr(day)[0],
+                self.fraction(day),
+                self.exercise.get(day, 0.0),
+                self.avg_nonex_active(day),
+                k,
+            )
+        sp = self.s_prime(day, False)
+        return None if sp is None else k * sp
+
+    def deficit(self, day: date, today: date | None) -> float | None:
+        """统一缺口 = C − 已吃（没有饮食记录按 0），见 metrics.energy.deficit。"""
+        return deficit(self.burn(day, today), self.intake(day) or 0.0)
+
+    def budget(self, day: date, today: date | None) -> tuple[int | None, int | None, bool]:
+        """(额度 Q, 原始额度 Q₀, 是否触发安全下限)，见 metrics.energy.budget。"""
+        return budget(
+            self.burn(day, today),
             self.exercise.get(day, 0.0),
-            k,
+            self.usual_exercise(day),
+            self.k(day),
+            self.rate,
             self.pct,
-            is_today=is_today,
+            self.sex,
         )
 
-    def past_projected(self, day: date) -> float | None:
-        return self.projected(day, None, self.calibration_for(day)[0])
+    def eat_back(self, day: date) -> float:
+        """计入额度的吃回 = r × k × X⁺（X⁺ = max(0, E − Ē)）。"""
+        x = extra_exercise(self.exercise.get(day, 0.0), self.usual_exercise(day))
+        return self.pct / 100 * self.k(day) * x
 
-    # ------------------------------------------------------------ 达标与连续（1.4、3.2）
-    def met(self, day: date) -> bool | None:
-        """过去某天是否达标：记录不完整 → False；记录完整但 P 为 None → None（跳过）。"""
+    def breakdown(self, day: date, today: date | None) -> dict[str, Any] | None:
+        """全天消耗的拆分（今日卡片 ⓘ 用，deficit-unify 接口定义）。"""
+        total = self.burn(day, today)
+        if total is None:
+            return None
+        m, source = self.bmr(day)
+        k, e = self.k(day), self.exercise.get(day, 0.0)
+        if day == today:
+            sp = self.s_prime(day, True)
+            abar = self.avg_nonex_active(day) or 0.0
+            frac = self.fraction(day)
+            f = 0.0 if sp is None else 1.0 if frac is None else frac
+            a = 0.0 if sp is None or m is None else max(0.0, sp - m * f - e)
+            return {"kind": "today", "bmr": m, "bmr_source": source, "fraction": f,
+                    "active_so_far": a, "rest_fill": (1 - f) * abar, "exercise": e, "k": k,
+                    "total": total}  # fmt: skip
+        pf = self.fraction(day)
+        r = self.stats[day]
+        return {"kind": "past", "garmin_active": float(r["active_kcal"]), "bmr": m,
+                "bmr_source": source, "fraction": pf,
+                "bmr_part": None if m is None or pf is None else m * pf, "k": k,
+                "total": total}  # fmt: skip
+
+    # ------------------------------------------------------------ 达标与连续（deficit-unify 3.2）
+    def met(self, day: date, today: date) -> bool | str | None:
+        """过去某天是否达标（以 today 为"今天"）：
+        1. 有锁定 → 锁定时的结果；2. 记录不完整 → False；
+        3. 没有消耗数据且是昨天或前天 → "pending"；4. 更早 → None（跳过）；
+        5. 否则 统一缺口 ≥ D（等于也算）。"""
+        fin = self.finishes.get(day)
+        if fin is not None:
+            return bool(fin["met"])
         if not self.complete(day):
             return False
-        proj = self.past_projected(day)
-        if proj is None:
-            return None
-        return deficit_met(proj, self.intake(day), True, self.rate)
+        dft = self.deficit(day, None)
+        if dft is None:
+            return "pending" if 1 <= (today - day).days <= PENDING_DAYS else None
+        return dft >= target_deficit(self.rate) - EPS
 
     def streak_info(self, today: date) -> dict[str, Any]:
-        """以 today 为"今天"（3.2）：current 从昨天往前数（从第一条饮食记录起）；
-        best = 今天之前 365 天里的最长连续。"""
+        """以 today 为"今天"（3.2）：current 从昨天往前数（从第一条饮食记录起，pending 按达成）；
+        best = 今天之前 365 天里的最长连续；yesterday_status = met / pending / missed / skipped。"""
         first = min((d for d in self.logs if d < today), default=None)
         if first is None:
-            return {"current": 0, "yesterday_met": False, "best": 0}
+            return {"current": 0, "yesterday_met": False, "yesterday_status": "skipped", "best": 0}
         days = [first + timedelta(days=i) for i in range((today - first).days)]
-        met = [self.met(d) for d in days]
+        met = [self.met(d, today) for d in days]
+        last = met[-1]
+        status = (
+            "pending" if last == "pending" else "skipped" if last is None
+            else "met" if last else "missed"
+        )  # fmt: skip
         best_from = today - timedelta(days=BEST_DAYS)
         return {
             "current": streak(met),
-            "yesterday_met": met[-1] is True and days[-1] == today - timedelta(days=1),
+            "yesterday_met": status == "met",
+            "yesterday_status": status,
             "best": best_streak([m for d, m in zip(days, met, strict=True) if d >= best_from]),
         }
 
     # ------------------------------------------------------------ ETA
     def day_deficit(self, day: date) -> float | None:
-        """完整的过去一天的实际缺口 = k × S' − 摄入；不完整或没有消耗数据时 None。"""
-        burn = self.s_prime(day, False)
-        intake = self.intake(day)
-        if not self.complete(day) or burn is None or intake is None:
+        """完整的过去一天的统一缺口 = k × S' − 摄入；不完整或没有消耗数据时 None。"""
+        if not self.complete(day):
             return None
-        return float(self.calibration_for(day)[0] * burn - intake)
+        return self.deficit(day, None)
 
     def weighted_deficit(self, today: date) -> tuple[float | None, int]:
         """加权平均缺口 A 和计入天数（docs/specs/weight-fix.md 6.1）。
@@ -445,19 +526,80 @@ class _Energy:
         }
 
     # ------------------------------------------------------------ 某一天（1.2、1.3、2.1）
+    def explain(self, today: date) -> dict[str, Any]:
+        """预计达成的计算过程（deficit-unify 4.1、4.4），只对 today 生成。"""
+        eta = self.eta(today)
+        used, excluded = [], []
+        win = self._past(today, ETA_DAYS)
+        for d in win:
+            v = self.day_deficit(d)
+            if v is None:
+                reason = "incomplete" if not self.complete(d) else "no_watch_data"
+                excluded.append({"day": d.isoformat(), "reason": reason})
+                continue
+            age = (today - d).days
+            used.append({"day": d.isoformat(), "intake": self.intake(d), "burn": self.burn(d, None),
+                         "k": self.k(d), "deficit": v, "age": age,
+                         "weight": 0.5 ** (age / ETA_HALF_LIFE_DAYS)})  # fmt: skip
+        total_w = sum(u["weight"] for u in used)
+        for u in used:
+            u["share"] = u["weight"] / total_w
+        k, k_reason = self.calibration_for(today)
+        m, source = self.bmr(today)
+        rate_start = today - timedelta(days=WEIGHT_RATE_DAYS - 1)
+        weighed = sorted(d for d in self.daily_weights if rate_start <= d <= today)
+        remaining, avg = eta["remaining_kg"], eta["avg_deficit"]
+        return {
+            "trend_kg": eta["trend_kg"],
+            "latest_kg": eta["latest_kg"],
+            "target_kg": eta["target_kg"],
+            "remaining_kg": remaining,
+            "kcal_needed": None if remaining is None else remaining * KCAL_PER_KG,
+            "avg_deficit": avg,
+            "days": eta["days"],
+            "reason": eta["reason"],
+            "window_start": win[0].isoformat(),
+            "window_end": win[-1].isoformat(),
+            "half_life_days": ETA_HALF_LIFE_DAYS,
+            "used": used,
+            "excluded": excluded,
+            "bmr": {"source": source, "kcal": m, "gap_pct": eta["bmr_gap_pct"]},
+            "calibration": {
+                "k": k,
+                "reason": k_reason,
+                "longest_run": self.longest_run(today),
+                "need": CAL_NEED_DAYS,
+            },  # fmt: skip
+            "by_weight": {
+                "latest_kg": eta["latest_kg"],
+                "rate_kg_per_week": eta["weight_rate_kg"],
+                "days": eta["weight_eta_days"],
+                "points": len(weighed),
+                "span_days": (weighed[-1] - weighed[0]).days if weighed else 0,
+            },
+        }
+
+    def longest_run(self, today: date) -> int:
+        """今天之前 28 天里最长的连续记全天数（记全 = 记录完整且有消耗数据，与校准相同）。"""
+        best = cur = 0
+        for d in self._past(today, CAL_DAYS):
+            cur = cur + 1 if self.complete(d) and self.s_prime(d, False) is not None else 0
+            best = max(best, cur)
+        return best
+
+    # ------------------------------------------------------------ 某一天（deficit-unify 1–3）
     def day(self, d: date, today: date | None = None) -> EnergyDay:
         intake = self.intake(d) or 0.0
         complete = self.complete(d)
         is_today = d == today
         sp = self.s_prime(d, is_today)
-        burn = None if sp is None else round(sp)
         k, reason = self.calibration_for(d)
-        proj = self.projected(d, today, k)
-        suggested, floor = daily_budget(proj, self.rate, self.sex)
+        burn = self.burn(d, today)
+        suggested, raw, floor = self.budget(d, today)
         target = target_deficit(self.rate)
         extra = self.extra_exercise(d)
         remaining = None if suggested is None else suggested - intake
-        deficit = None if proj is None else proj - intake
+        dft = deficit(burn, intake)
         steps, minutes = (
             walk_equivalent(-remaining, self.kcal_per_step(d)) if remaining is not None else (0, 0)
         )
@@ -466,13 +608,14 @@ class _Energy:
         for x in self.logs.get(d, []):
             meals[x["meal"]]["kcal"] += x["kcal"]
             meals[x["meal"]]["count"] += 1
+        fin = self.finishes.get(d) if is_today else None
         return EnergyDay(
             day=d,
             intake_kcal=intake,
-            burn_kcal=burn,
+            burn_kcal=None if sp is None else round(sp),
             suggested_kcal=suggested,
             remaining_kcal=remaining,
-            deficit_kcal=intake - sp if complete and sp is not None else None,
+            deficit_kcal=dft,
             ratio=None if not suggested else intake / suggested,
             status="over" if suggested is not None and intake > suggested else "under",
             floor_applied=floor,
@@ -481,17 +624,20 @@ class _Energy:
             calibration_k=k,
             calibration_reason=reason,
             target_deficit=target,
-            deficit_today=deficit,
-            projected_burn=proj,
-            remaining_deficit=None if deficit is None else max(0.0, target - deficit),
+            deficit_today=dft,
+            projected_burn=burn,
+            remaining_deficit=None if dft is None else max(0.0, target - dft),
             extra_exercise_kcal=extra,
-            eat_back_kcal=None if extra is None else self.pct / 100 * extra,
+            eat_back_kcal=self.eat_back(d),
             steps_equiv=steps,
             walk_minutes=minutes,
             bmr_kcal=None if bmr is None else round(bmr),
             bmr_source=source,
             streak=self.streak_info(d),
-            **self.feedback(deficit if is_today else None, d),
+            **self.feedback(dft if is_today else None, d),
+            budget_raw_kcal=raw,
+            finish=None if fin is None else dict(fin),
+            burn_breakdown=self.breakdown(d, today),
         )
 
     def feedback(self, deficit: float | None, today: date) -> dict[str, Any]:
@@ -503,31 +649,36 @@ class _Energy:
         gain = None if avg is None or avg <= 0 else round(deficit / avg, 1)
         return {"fat_g_today": round(deficit / KCAL_PER_G), "eta_gain_days": gain}
 
-    # ------------------------------------------------------------ 月历（2.2）
+    # ------------------------------------------------------------ 月历（deficit-unify 3.4）
     def calendar_day(self, d: date, today: date) -> dict[str, Any]:
         out: dict[str, Any] = {"day": d.isoformat(), "intake": None, "projected_burn": None,
-                               "deficit": None}  # fmt: skip
+                               "deficit": None, "locked": d in self.finishes}  # fmt: skip
         if d >= today:
             out["status"] = "today" if d == today else "future"
             return out
-        proj = self.past_projected(d)
+        burn = self.burn(d, None)
         intake = self.intake(d)
-        out["intake"], out["projected_burn"] = intake, proj
-        if not self.complete(d):
+        out["intake"], out["projected_burn"] = intake, burn
+        dft = None if intake is None else deficit(burn, intake)
+        target = target_deficit(self.rate)
+        fin = self.finishes.get(d)
+        if fin is not None and fin["met"]:
+            out["deficit"], out["status"] = dft, "met"
+        elif fin is None and not self.complete(d):
             out["status"] = "incomplete"
-        elif proj is None or intake is None:
-            out["status"] = "no_data"
+        elif dft is None:
+            if fin is not None:
+                out["status"] = "missed"
+            else:
+                pending = 1 <= (today - d).days <= PENDING_DAYS
+                out["status"] = "pending" if pending else "no_data"
         else:
-            deficit = proj - intake
-            target = target_deficit(self.rate)
-            out["deficit"] = deficit
+            out["deficit"] = dft
             out["status"] = (
-                "met"
-                if deficit_met(proj, intake, True, self.rate)
-                else "near"
-                if deficit >= NEAR_RATIO * target - EPS
+                "met" if fin is None and dft >= target - EPS
+                else "near" if dft >= NEAR_RATIO * target - EPS
                 else "missed"
-            )
+            )  # fmt: skip
         return out
 
 
@@ -552,7 +703,8 @@ def deficit_calendar(store: Store, account_id: int, month: date, today: date) ->
     """缺口月历（docs/specs/deficit-streak.md 2.2）：month 为该月任意一天，today 为账号时区今天。
 
     status：met（达标）/ near（完整，预计缺口 ≥ 0.7 × D 但 < D）/ missed（完整，< 0.7 × D）/
-    incomplete（没有记录或标了没记全）/ no_data（完整但 P 为 None）/ today / future。
+    incomplete（没有记录或标了没记全）/ pending（完整但没有消耗数据，且是昨天或前天）/
+    no_data（完整但没有消耗数据，更早）/ today / future。锁定为达成的日子（locked）一律 met。
     summary：met_days、complete_days = met + near + missed、best_streak（本月内，no_data 跳过）、
     total_deficit_kcal = 完整日子的预计缺口之和。
     """
@@ -562,11 +714,13 @@ def deficit_calendar(store: Store, account_id: int, month: date, today: date) ->
     data = _Energy(store, account_id, first, min(last, today))
     days = [data.calendar_day(first + timedelta(days=i), today) for i in range(n)]
     complete = [d for d in days if d["status"] in ("met", "near", "missed")]
-    seq: list[bool | None] = [
-        None if d["status"] == "no_data" else d["status"] == "met"
+    seq: list[bool | str | None] = [
+        None if d["status"] == "no_data"
+        else "pending" if d["status"] == "pending"
+        else d["status"] == "met"
         for d in days
         if d["status"] not in ("today", "future")
-    ]
+    ]  # fmt: skip
     return {
         "month": first.strftime("%Y-%m"),
         "target_deficit": target_deficit(data.rate),
@@ -575,7 +729,7 @@ def deficit_calendar(store: Store, account_id: int, month: date, today: date) ->
             "met_days": sum(d["status"] == "met" for d in days),
             "complete_days": len(complete),
             "best_streak": best_streak(seq),
-            "total_deficit_kcal": float(sum(d["deficit"] for d in complete)),
+            "total_deficit_kcal": float(sum(d["deficit"] or 0.0 for d in complete)),
         },
     }
 
@@ -593,6 +747,7 @@ def weight_progress(store: Store, account_id: int, today: date) -> dict[str, Any
         history.append({"day": d.isoformat(), "days": data.eta(d)["days"]})
         d += timedelta(days=1)
     out = data.eta(today)
+    out["explain"] = data.explain(today)
     yesterday = history[-2]["days"] if len(history) >= 2 else None
     out["delta_vs_yesterday"] = (
         None if yesterday is None or out["days"] is None else yesterday - out["days"]
@@ -614,6 +769,7 @@ def eta_trend(store: Store, account_id: int, start: date, end: date) -> dict[str
     progress = {
         k: last[k] for k in ("latest_kg", "weight_rate_kg", "weight_eta_days", "bmr_gap_pct")
     }
+    progress["explain"] = data.explain(end)
     return {"points": points, "progress": progress}
 
 
@@ -624,17 +780,21 @@ def _avg(xs: list[float]) -> float | None:
 def kcal_trend(
     store: Store, account_id: int, start: date, end: date, today: date
 ) -> dict[str, Any]:
-    """kcal 趋势：points 和 summary（缺口决议 4、5、11：今天不计入汇总）。"""
+    """kcal 趋势：points 和 summary（缺口决议 4、5、11：今天不计入汇总）。
+
+    消耗 burn = 校准后消耗 k × S'（今天为截至目前）；value = 统一缺口 k × S' − 摄入
+    （deficit-unify 1.2，正数 = 缺口；今天、记录不完整或没有消耗数据的日子为 None）；
+    theoretical_kg = Σ缺口 ÷ 7700。"""
     data = _Energy(store, account_id, start, end)
     points = []
     intakes, deficits, burns, missing = [], [], [], 0
     d = start
     while d <= end:
         sp = data.s_prime(d, d == today)
-        burn = None if sp is None else round(sp)
+        burn = None if sp is None else round(data.k(d) * sp)
         complete = data.complete(d) and d != today
         intake = data.intake(d)
-        value = intake - burn if complete and burn is not None and intake is not None else None
+        value = data.day_deficit(d) if complete else None
         points.append(
             {"day": d.isoformat(), "value": value, "intake": intake, "burn": burn,
              "complete": complete}
@@ -642,9 +802,9 @@ def kcal_trend(
         if burn is not None:
             burns.append(float(burn))
         if d != today:
-            if complete and intake is not None and burn is not None:
+            if value is not None and intake is not None:
                 intakes.append(intake)
-                deficits.append(intake - burn)
+                deficits.append(value)
             else:
                 missing += 1
         d += timedelta(days=1)
@@ -652,7 +812,7 @@ def kcal_trend(
         "avg_intake": _avg(intakes),
         "avg_burn": _avg(burns),
         "avg_deficit": _avg(deficits),
-        "theoretical_kg": round(sum(deficits) / 7700, 3) if deficits else None,
+        "theoretical_kg": round(sum(deficits) / KCAL_PER_KG, 3) if deficits else None,
         "missing_days": missing,
     }
     return {"points": points, "summary": summary}

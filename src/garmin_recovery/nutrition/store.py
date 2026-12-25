@@ -37,7 +37,12 @@ CREATE TABLE IF NOT EXISTS manual_weigh_in (
 CREATE TABLE IF NOT EXISTS weight_goal (
     account_id INTEGER PRIMARY KEY, target_kg REAL, weekly_rate_kg REAL NOT NULL, start_day TEXT,
     eat_back_pct INTEGER NOT NULL DEFAULT 50);
+CREATE TABLE IF NOT EXISTS day_finish (
+    account_id INTEGER NOT NULL, day TEXT NOT NULL, intake_kcal REAL NOT NULL,
+    budget_raw_kcal REAL, projected_burn REAL, target_deficit REAL NOT NULL,
+    met INTEGER NOT NULL, finished_at TEXT NOT NULL, PRIMARY KEY (account_id, day));
 """
+FINISH_COLS = ("intake_kcal", "budget_raw_kcal", "projected_burn", "target_deficit", "finished_at")
 LOG_COLS = (
     "id",
     "day",
@@ -120,6 +125,7 @@ class NutritionStore:
                 (account_id, _day(day), meal, food_item_id, name, servings, kcal,
                  protein_g, fat_g, carbs_g, _now()),
             )  # fmt: skip
+            self._unfinish(account_id, day)
         assert cur.lastrowid is not None
         return cur.lastrowid
 
@@ -151,14 +157,16 @@ class NutritionStore:
                     "WHERE id = ? AND account_id = ?",
                     (*changes.values(), log_id, account_id),
                 )
+                self._unfinish(account_id, cur["day"])
         return self.log(account_id, log_id)
 
     def delete_log(self, account_id: int, log_id: int) -> None:
-        self.log(account_id, log_id)
+        day = self.log(account_id, log_id)["day"]
         with self.db:
             self.db.execute(
                 "DELETE FROM food_log WHERE id = ? AND account_id = ?", (log_id, account_id)
             )
+            self._unfinish(account_id, day)
 
     def logs(self, account_id: int, day: date | str) -> list[dict[str, Any]]:
         rows = self.db.execute(
@@ -298,12 +306,69 @@ class NutritionStore:
                 "ON CONFLICT (account_id, day) DO UPDATE SET incomplete = excluded.incomplete",
                 (account_id, _day(day), int(incomplete)),
             )
+            self._unfinish(account_id, day)
 
     def incomplete_days(self, account_id: int) -> set[str]:
         rows = self.db.execute(
             "SELECT day FROM food_day WHERE account_id = ? AND incomplete = 1", (account_id,)
         ).fetchall()
         return {r["day"] for r in rows}
+
+    # ---------------------------------------------------- "今天吃完了"锁定（deficit-unify 3.1）
+    def finish_day(
+        self,
+        account_id: int,
+        day: date | str,
+        *,
+        intake_kcal: float,
+        budget_raw_kcal: float | None,
+        projected_burn: float | None,
+        target_deficit: float,
+        met: bool,
+    ) -> None:
+        """写入（同一天覆盖）某天的锁定：点"今天吃完了"时的已吃、原始额度 Q₀、Ĉ、D 和是否达成。"""
+        with self.db:
+            self.db.execute(
+                "INSERT INTO day_finish (account_id, day, intake_kcal, budget_raw_kcal, "
+                "projected_burn, target_deficit, met, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (account_id, day) DO UPDATE SET intake_kcal = excluded.intake_kcal, "
+                "budget_raw_kcal = excluded.budget_raw_kcal, "
+                "projected_burn = excluded.projected_burn, "
+                "target_deficit = excluded.target_deficit, met = excluded.met, "
+                "finished_at = excluded.finished_at",
+                (account_id, _day(day), intake_kcal, budget_raw_kcal, projected_burn,
+                 target_deficit, int(met), _now()),
+            )  # fmt: skip
+
+    def unfinish_day(self, account_id: int, day: date | str) -> None:
+        with self.db:
+            self._unfinish(account_id, day)
+
+    def _unfinish(self, account_id: int, day: date | str) -> None:
+        """删除某天的锁定（调用方负责事务）：饮食记录或"没记全"变了，锁定作废。"""
+        self.db.execute(
+            "DELETE FROM day_finish WHERE account_id = ? AND day = ?", (account_id, _day(day))
+        )
+
+    @staticmethod
+    def _finish(row: Any) -> dict[str, Any]:
+        return {"met": bool(row["met"]), **{k: row[k] for k in FINISH_COLS}}
+
+    def finish_of(self, account_id: int, day: date | str) -> dict[str, Any] | None:
+        row = self.db.execute(
+            "SELECT * FROM day_finish WHERE account_id = ? AND day = ?", (account_id, _day(day))
+        ).fetchone()
+        return None if row is None else self._finish(row)
+
+    def finishes_between(
+        self, account_id: int, start: date, end: date
+    ) -> dict[str, dict[str, Any]]:
+        """[start, end]（含两端）内的锁定，键为 ISO 日期。"""
+        rows = self.db.execute(
+            "SELECT * FROM day_finish WHERE account_id = ? AND day >= ? AND day <= ?",
+            (account_id, start.isoformat(), end.isoformat()),
+        ).fetchall()
+        return {r["day"]: self._finish(r) for r in rows}
 
     # ------------------------------------------------------------ 体重、目标
     def add_weight(

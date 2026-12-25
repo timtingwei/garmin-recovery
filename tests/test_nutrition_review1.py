@@ -105,16 +105,21 @@ def test_energy_day_zero_burn_past_day_with_logs(zworld: World) -> None:
 
 
 def test_api_today_zero_burn_200(zworld: World) -> None:
+    """deficit-unify 重写（1.1）：今天 S' 为 None 时 Ĉ = k × (M + Ā + E)，M 不为 None（公式基础代谢
+    或 Garmin 参考值）→ 有额度（原来为 null）；接口不报错。"""
     e = energy_json(zworld, zworld.alice())
-    assert e["suggested_kcal"] is None
-    assert e["ratio"] is None
-    assert e["remaining_kcal"] is None
+    assert e["suggested_kcal"] is not None
+    assert e["remaining_kcal"] == pytest.approx(e["suggested_kcal"])
     assert e["status"] == "under"
 
 
 def test_api_food_zero_burn_200(zworld: World) -> None:
+    """过去的日子 C = k × S' = None → 额度 null；今天见上一条（deficit-unify 重写）。"""
     c: Any = zworld.alice()
     for day in (D, D - timedelta(days=1)):
         r = c.get("/api/food", params={"date": day.isoformat()})
         assert r.status_code == 200, r.text
-        assert r.json()["energy"]["suggested_kcal"] is None
+        if day == D:
+            assert r.json()["energy"]["suggested_kcal"] is not None
+        else:
+            assert r.json()["energy"]["suggested_kcal"] is None
