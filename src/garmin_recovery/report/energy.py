@@ -600,8 +600,11 @@ class _Energy:
         }
 
     def speed_per_day(self, today: date) -> float | None:
-        """每天下降速度（kg/天，正数 = 在降）：实际模式 −v ÷ 7，计划模式 每周目标 ÷ 7。"""
+        """每天下降速度（kg/天，正数 = 在降）：实际模式 −v ÷ 7，计划模式 每周目标 ÷ 7；
+        没有目标或已达成 → None（不显示「目标近了几天」）。"""
         eta = self.eta(today)
+        if eta["reason"] in ("no_goal", "goal_reached"):
+            return None
         if eta["mode"] == "actual":
             v = eta["rate_kg_per_week"]
             return None if v is None else -v / 7
