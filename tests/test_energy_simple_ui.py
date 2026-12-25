@@ -713,13 +713,11 @@ def test_base_day_from_today_also_sets_today_day() -> None:
     assert _today_base_day_problems(code) == []
 
 
-_RELOAD_FOOD = re.compile(r"\bgo\s*\(\s*(?:[\"'`]food[\"'`]|state\.page)\s*[,)]|\bload\s*\(")
-
-
-def _reloads_food(text: str) -> bool:
-    """看当前页（state.page）是不是饮食页，是的话重新加载
-    （go("food") / go(state.page) / load()）。"""
-    return "state.page" in text and _RELOAD_FOOD.search(text) is not None
+# 重新加载当前页：go(state.page) 或 load()。只写 go("food") 不算（缺口月历等其他页不会重新加载）
+_RELOAD_CURRENT = re.compile(r"\bgo\s*\(\s*state\.page\s*[,)]|(?<![\w$.])load\s*\(")
+_CACHE_CLEARED = re.compile(
+    _FOOD_CACHE_CLEARED.pattern + r"|\bstate\.calCache\s*=(?!=)|\bdelete\s+state\.calCache\s*\["
+)
 
 
 def _finish_reload_problems(code: str, call: str) -> list[str]:
@@ -735,29 +733,32 @@ def _finish_reload_problems(code: str, call: str) -> list[str]:
     problems = []
     for name in callers:
         body = bodies[name]
-        clear = _FOOD_CACHE_CLEARED.search(body)
-        if not clear:
-            problems.append(f"{name} 没有让 state.food.cache 失效")
+        clears = list(_CACHE_CLEARED.finditer(body))
+        if not clears:
+            problems.append(f"{name} 没有清掉 state.food.cache / state.calCache")
             continue
-        rest = body[clear.end() :]
+        rest = body[clears[-1].end() :]  # 最后一处清缓存之后
         rest = re.split(r"\bcatch\b", rest, maxsplit=1)[0]  # 出错处理不算
-        ok = _reloads_food(rest) or any(
-            _reloads_food(ob)
+        ok = _RELOAD_CURRENT.search(rest) is not None or any(
+            _RELOAD_CURRENT.search(ob)
             for other, ob in bodies.items()
             if other != name and re.search(rf"(?<![\w$.]){re.escape(other)}\s*\(", rest)
         )
         if not ok:
             problems.append(
-                f"{name} 清掉饮食页缓存后，在饮食页时没有重新加载（只调 render() 会卡在加载中）"
+                f"{name} 清掉缓存后，不在今日页时没有重新加载当前页"
+                '（go(state.page) / load()；只调 render() 或只对饮食页 go("food") 不够）'
             )
     return problems
 
 
 @pytest.mark.parametrize("call", ["finishToday", "unfinishToday"])
-def test_finish_reloads_food_page_if_open(call: str) -> None:
-    """Codex PR 65：点「今天吃完了」/「撤销」后请求还没返回就切到饮食页，返回时清掉饮食页缓存
-    再只调 render()，饮食页会卡在「加载中…」。调用 api.finishToday / api.unfinishToday 的函数
-    在清缓存之后（出错处理之外），要按当前页 state.page 判断，在饮食页时重新加载
-    （直接或经一层具名函数调用 go("food") / go(state.page) / load()）。"""
+def test_finish_reloads_current_page(call: str) -> None:
+    """Codex PR 65：点「今天吃完了」/「撤销」后请求还没返回就切到别的页
+    （饮食页、趋势页的缺口月历…），返回时清掉了 state.food.cache / state.calCache，
+    只调 render() 的话那一页会卡在「加载中…」。
+    调用 api.finishToday / api.unfinishToday 的函数在清缓存之后（出错处理之外），直接或经一层
+    具名函数调用，不在今日页时要重新加载当前页：go(state.page) 或 load()。
+    只对饮食页 go("food") 的写法不算（缺口月历不会被重新加载）。"""
     code = strip_js_comments(_read(STATIC / "app.js"))
     assert _finish_reload_problems(code, call) == []
