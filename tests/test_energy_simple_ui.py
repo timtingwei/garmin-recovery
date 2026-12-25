@@ -799,3 +799,58 @@ def test_me_page_loads_today_after_sync_status() -> None:
     （p === "me"）给手表校正加载 api.today() 的代码要在 setSyncStatus(…) 调用之后。"""
     code = strip_js_comments(_read(STATIC / "app.js"))
     assert _me_today_before_sync_status(code) == []
+
+
+def _me_correction_problems(code: str) -> list[str]:
+    bodies = _function_bodies(code)
+    rows = [n for n, b in bodies.items() if "手表校正" in text_of(b)]
+    # 只看最内层：render() 里调用 correctionRow(state) 时不算 render 本身渲染这一行
+    rows = [n for n in rows if not any(o != n and bodies[o] in bodies[n] for o in rows)]
+    if not rows:
+        return ["pages/me.js 里找不到渲染「手表校正」的具名函数"]
+    return [
+        f"{n} 从 todayCache 取校正数据" for n in rows if re.search(r"\btodayCache\b", bodies[n])
+    ]
+
+
+def test_me_correction_row_not_from_today_cache() -> None:
+    """Codex PR 65：「我的」页改减重目标后 foodChanged() 清空 todayCache（同步完成触发
+    clearDataCaches() 也一样），「手表校正」一行就消失。me.js 渲染「手表校正」的代码
+    不从 todayCache 取数据（校正数据单独存放）。"""
+    code = strip_js_comments(_read(STATIC / ME))
+    assert _me_correction_problems(code) == []
+
+
+_CORRECTION_RESET = re.compile(
+    r"\bstate\.correction\s*=(?!=)|\bdelete\s+state\.correction\b"
+    r"|\bObject\.assign\s*\(\s*state\s*,[^;]*\bcorrection\s*:"
+    r"|(?<![\w$.])freshData\s*\("
+)
+
+
+def _correction_cache_problems(code: str) -> list[str]:
+    problems = []
+    fresh = re.search(r"\bfreshData\s*=\s*\(\s*\)\s*=>\s*\(\s*\{", code)
+    if not fresh:
+        problems.append("app.js 里找不到 freshData = () => ({ … })")
+    else:
+        start = fresh.end() - 1
+        obj = code[start : _match_brace(code, start) + 1]
+        if not re.search(r"(?<![\w$.])correction\s*:", obj):
+            problems.append("freshData() 里没有 correction（切换账号时重置的校正数据）")
+    bodies = _function_bodies(code)
+    for name in ("foodChanged", "clearDataCaches", "clearFoodCaches"):
+        if name not in bodies:
+            problems.append(f"找不到函数 {name}")
+        elif _CORRECTION_RESET.search(bodies[name]):
+            problems.append(f"{name} 会清掉 state.correction")
+    return problems
+
+
+def test_data_cache_clears_keep_correction() -> None:
+    """Codex PR 65：手表校正存在 state.correction，只在切换账号（freshData）时重置。
+    app.js 的 foodChanged、clearDataCaches、clearFoodCaches 的函数体都不清掉 state.correction
+    （不赋值、不 delete、不 Object.assign 覆盖、不调用 freshData()）。只看这三个函数本身：
+    它们会经 go() → load() 间接走到重新加载校正的代码，那是填充，不是清掉。"""
+    code = strip_js_comments(_read(STATIC / "app.js"))
+    assert _correction_cache_problems(code) == []
