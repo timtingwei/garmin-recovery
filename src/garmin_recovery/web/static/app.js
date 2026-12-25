@@ -130,7 +130,8 @@ async function load() {
     setSyncStatus(sy, bf);
     scheduleSyncRefresh();
   }
-  if (p === "me" && state.me.settings.show_food && state.garmin.bound && !state.correction) {
+  // 数据缓存失效（同步、补拉、改饮食）后重新取；取到之前先显示旧值（Codex PR 65）
+  if (p === "me" && state.me.settings.show_food && state.garmin.bound && (!state.correction || !state.todayCache[state.baseDay])) {
     // 「手表校正」一行用今天的 energy.correction（energy-simple 5）。
     // 放在 setSyncStatus 之后：它可能清掉数据缓存（Codex PR 65）
     const t = await fresh(gen, api.today());
