@@ -246,3 +246,4 @@ reason = plan（界面：「按计划每周 X kg；称满 2 周、至少 4 次�
 9. clamped 只在 raw_ratio 严格超出 [0.70, 1.30] 时为 true；正好等于边界为 false
 10. 原因不为 None 时，明细里能算的项照常给出，算不出的为 None
 11. 没有任何饮食记录（没有开始日）：window_start、earliest_window_start 为 None，window_end 仍为周一 − 1，logged_days = 0，reason = insufficient_logs，进度句写「开始记录饮食后，满 4 周会用你的实际体重校正手表」
+12. 没有目标（no_goal）或已达成（goal_reached）时 eta_gain_days = None（「让目标近了几天」没有意义）；fat_g_today 照常
