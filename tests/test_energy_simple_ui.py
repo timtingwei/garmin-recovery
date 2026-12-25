@@ -854,3 +854,30 @@ def test_data_cache_clears_keep_correction() -> None:
     它们会经 go() → load() 间接走到重新加载校正的代码，那是填充，不是清掉。"""
     code = strip_js_comments(_read(STATIC / "app.js"))
     assert _correction_cache_problems(code) == []
+
+
+def _me_today_conditions(code: str) -> list[str]:
+    """load() 里「我的」页调用 api.today() 的各层 if 条件（拼在一起）。"""
+    body = _function_bodies(code)["load"]
+    blocks = _blocks(body)
+    out = []
+    for m in re.finditer(r"\bapi\s*\.\s*today\s*\(", body):
+        heads = [
+            body[: b[0]].rsplit(";", 1)[-1].rsplit("}", 1)[-1].rsplit("{", 1)[-1]
+            for b in blocks
+            if b[0] < m.start() < b[1]
+        ]
+        if any(re.search(r"""\bp\s*===?\s*["'`]me["'`]""", h) for h in heads):
+            out.append(" ".join(heads))
+    return out
+
+
+def test_me_refetches_correction_after_cache_cleared() -> None:
+    """Codex PR 65：state.correction 保留后，补拉 / 同步完成 clearDataCaches() 清掉数据缓存，
+    再进「我的」仍显示旧的校正（例如一直是「未启用」）。load() 里「我的」页（p === "me"）取
+    api.today() 的条件要在 todayCache 被清空或 baseDay 失效时也成立（条件里看 todayCache /
+    baseDay），不能只看 state.correction 是否为空。"""
+    code = strip_js_comments(_read(STATIC / "app.js"))
+    conds = _me_today_conditions(code)
+    assert conds, 'load() 里找不到「我的」页（p === "me"）调用 api.today() 的代码'
+    assert [c for c in conds if not re.search(r"\b(?:todayCache|baseDay)\b", c)] == []
