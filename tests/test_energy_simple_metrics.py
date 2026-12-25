@@ -95,9 +95,10 @@ def test_correction_spec_example() -> None:
 
 def test_correction_uses_regression_not_endpoints() -> None:
     """1.3：b 是有效称重对日期的最小二乘斜率，不是首末相减。"""
-    weigh = [(0, 90.4), (4, 89.7), (9, 89.9), (15, 89.2), (20, 89.5)]
+    # 最后一次称重明显回弹：回归 −0.036 kg/天，首末相减只有 −0.030（#64：原数据两者只差 0.0005）
+    weigh = [(0, 90.0), (5, 89.0), (10, 88.6), (15, 88.4), (20, 89.4)]
     b = lsq_slope(weigh)
-    endpoints = (89.5 - 90.4) / 20
+    endpoints = (89.4 - 90.0) / 20
     assert abs(b - endpoints) > 0.005  # 数据集确实能区分两种做法
     c, reason, d = corr(OK_INTAKES, OK_BURNS, weigh)
     assert reason is None

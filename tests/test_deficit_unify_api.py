@@ -393,16 +393,21 @@ def test_food_energy_same_budget_raw(w: StreakWorld) -> None:
 
 
 def test_today_weight_progress_has_explain(w: StreakWorld) -> None:
-    """4.1：/api/today 的 weight_progress 和 /api/trends?metric=eta 的 progress 带 explain。"""
+    """/api/today 的 weight_progress 带 explain；/api/trends?metric=eta 的 progress 本身就是
+    explain（energy-simple 4.2 重写：原断言 progress["explain"]，并断言 explain.reason = no_goal，
+    新 explain 结构里没有 reason）。"""
     c = w.alice()
     r = c.get("/api/today")
     assert r.status_code == 200, r.text
-    ex = r.json()["weight_progress"]["explain"]
-    assert isinstance(ex, dict)
-    assert ex["reason"] == "no_goal"
+    wp = r.json()["weight_progress"]
+    assert isinstance(wp["explain"], dict)
+    assert wp["reason"] == "no_goal"
     r = c.get("/api/trends", params={"metric": "eta", "days": 30})
     assert r.status_code == 200, r.text
-    assert isinstance(r.json()["progress"]["explain"], dict)
+    prog = r.json()["progress"]
+    assert isinstance(prog, dict)
+    assert {"mode", "weigh_ins"} <= set(prog)
+    assert prog == wp["explain"]
 
 
 def test_kcal_trend_api_positive_deficit(w: StreakWorld) -> None:
