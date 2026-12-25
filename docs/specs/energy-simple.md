@@ -233,3 +233,16 @@ reason = plan（界面：「按计划每周 X kg；称满 2 周、至少 4 次�
 2. **开始日**：建议取第一条饮食记录。另一种是让用户在「减重目标」里填开始日期，更准，但新用户要多填一项
 3. **可疑称重**：建议自动排除，并在 ⓘ 里灰显说明。另一种是只标出、不排除，由用户自己去删
 4. **±30% 上限**：建议 ±30%。家人账号按手表算时，估计需要的修正在这个范围内；超出时提示检查 Garmin 资料
+
+## 澄清（2026-12-25，Lead，写测试时发现）
+1. `latest_kg`（最近一次选用的称重）保留：weight_progress 顶层和 explain 里都有
+2. explain 总是返回，带 `reason`（与顶层相同）；没有目标时 reason = no_goal，算不出的字段为 None
+3. `explain.weigh_ins` 每天一条（当天选用的那次称重）；同一天没被选用的称重不列。used = 在窗口内且不是可疑称重
+4. 「只差时间」：本周一 < 开始日 + 29（窗口还不可能满 14 天跨度）时，进度句写「X 月 X 日起开始校正，期间请继续记录和称重」，日期 = 第一个 ≥ 开始日 + 29 的周一；否则写还差几天、几次
+5. 以 0.3 的公式为准：f = 1、今天 Garmin bmr = b_ref、active ≥ E 时 Ŵ = active + Garmin bmr。今天 bmr 高于 b_ref 时 Ŵ 用 b_ref（第二天的 W 用原值，允许这点差异）。验收那一条按这个理解
+6. b_ref 为 None（没有历史）时：b_ref 取今天的 Garmin bmr，f = 1（沿用旧行为）；今天 bmr 也为 None → Ŵ = None。删去「÷ f 估全天」的说法
+7. `burn_kcal` = round(W)（今天为截至目前的 active + Garmin bmr）；`bmr_kcal` = round(b_ref)；`bmr_source` 恒为 "garmin"
+8. 计划模式下每周目标 ≤ 0：days = None，reason = plan
+9. clamped 只在 raw_ratio 严格超出 [0.70, 1.30] 时为 true；正好等于边界为 false
+10. 原因不为 None 时，明细里能算的项照常给出，算不出的为 None
+11. 没有任何饮食记录（没有开始日）：window_start、window_end、earliest_window_start 为 None，logged_days = 0，reason = insufficient_logs，进度句写「开始记录饮食后，满 4 周会用你的实际体重校正手表」
