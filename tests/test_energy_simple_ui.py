@@ -762,3 +762,40 @@ def test_finish_reloads_current_page(call: str) -> None:
     只对饮食页 go("food") 的写法不算（缺口月历不会被重新加载）。"""
     code = strip_js_comments(_read(STATIC / "app.js"))
     assert _finish_reload_problems(code, call) == []
+
+
+def _me_today_before_sync_status(code: str) -> list[str]:
+    bodies = _function_bodies(code)
+    if "load" not in bodies:
+        return ["app.js 里找不到 load()"]
+    body = bodies["load"]
+    sync = re.search(r"(?<![\w$.])setSyncStatus\s*\(", body)
+    if not sync:
+        return ["load() 里找不到 setSyncStatus(…) 调用"]
+    blocks = _blocks(body)
+    problems, found = [], 0
+    for m in re.finditer(r"\bapi\s*\.\s*today\s*\(", body):
+        # 包住这次调用的各层 { }，取它们前面的条件（到上一个 ; { } 为止），看是不是「我的」页
+        heads = [
+            body[: b[0]].rsplit(";", 1)[-1].rsplit("}", 1)[-1].rsplit("{", 1)[-1]
+            for b in blocks
+            if b[0] < m.start() < b[1]
+        ]
+        if not any(re.search(r"""\bp\s*===?\s*["'`]me["'`]""", h) for h in heads):
+            continue
+        found += 1
+        if m.start() < sync.start():
+            problems.append(
+                "「我的」页的 api.today() 在 setSyncStatus(…) 之前，会被它清掉的缓存冲掉"
+            )
+    if not found:
+        problems.append('load() 里找不到「我的」页（p === "me"）调用 api.today() 的代码')
+    return problems
+
+
+def test_me_page_loads_today_after_sync_status() -> None:
+    """Codex PR 65：首次进入「我的」页且已有补拉完成记录时，setSyncStatus() 会清掉数据缓存
+    （含 todayCache），之前加载的今天数据被清掉，「手表校正」一行不显示。load() 里「我的」页
+    （p === "me"）给手表校正加载 api.today() 的代码要在 setSyncStatus(…) 调用之后。"""
+    code = strip_js_comments(_read(STATIC / "app.js"))
+    assert _me_today_before_sync_status(code) == []
