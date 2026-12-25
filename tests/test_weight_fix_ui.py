@@ -1,4 +1,6 @@
-"""weight-fix 页面的静态检查（docs/specs/weight-fix.md 第 1、4、5、6.2 节）。
+"""weight-fix 页面的静态检查（docs/specs/weight-fix.md 第 1、4、6.2 节）。
+
+第 5 节（按称重速度的参照、基础代谢口径差异提示）已被 energy-simple 取代。
 
 项目没有 JS 测试框架，交互行为（点"改"出编辑框、删除确认弹窗、改删后刷新今日页和趋势页、
 三种情况的显示 / 隐藏）由 Lead 冒烟。这里沿用 tests/test_deficit_streak_ui.py 的做法，只检查：
@@ -15,6 +17,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from jsstatic import strip_js_comments
 
 from garmin_recovery.storage.db import Store
 from garmin_recovery.web.app import create_app
@@ -51,11 +54,6 @@ def closure(entry: str) -> tuple[Path, ...]:
             for rel in rx.findall(text):
                 todo.append((p.parent / rel).resolve())
     return tuple(seen)
-
-
-def strip_js_comments(text: str) -> str:
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    return re.sub(r"(^|[\s;{}(),])//[^\n]*", r"\1", text)
 
 
 def src(entry: str) -> str:
@@ -125,30 +123,10 @@ def test_trend_weekly_rate_note() -> None:
 
 
 # ================================================================ 5 预计达成补充
-
-
-@pytest.mark.parametrize("page", [TODAY, TREND])
-def test_progress_card_weight_eta_line(page: str) -> None:
-    """规格 5：减重进度卡片主数字下方"按最近称重速度：约 n 天（前几周含较多水分，通常偏快）"；
-    weight_eta_days 为 null 时不显示。"""
-    code = src(page)
-    assert missing(code, ["按最近称重速度：约", "天（前几周含较多水分，通常偏快）"]) == []
-    assert re.search(r"\bweight_eta_days\b", code)
-
-
-@pytest.mark.parametrize("page", [TODAY, TREND])
-def test_progress_card_bmr_gap_tip(page: str) -> None:
-    """验收：|bmr_gap_pct| ≥ 15 时显示检查资料提示，< 15 不显示。"""
-    code = src(page)
-    fragments = [
-        "Garmin 估算的基础代谢和公式相差",
-        "请检查 Garmin Connect 个人资料里的体重、身高是否正确",
-    ]
-    assert missing(code, fragments) == []
-    assert re.search(r"\bbmr_gap_pct\b", code)
-    assert re.search(r"Math\.abs\([^)]*bmr_gap_pct[^)]*\)\s*>=\s*15\b", code) or re.search(
-        r"bmr_gap_pct[\s\S]{0,80}>=\s*15\b|bmr_gap_pct[\s\S]{0,80}<=\s*-15\b", code
-    ), "阈值：|bmr_gap_pct| ≥ 15（等于 15 也显示）"
+# test_progress_card_weight_eta_line、test_progress_card_bmr_gap_tip 已删除：
+# energy-simple 3 删除 weight_eta_days（并入主天数）和 bmr_gap_pct / 基础代谢口径差异提示，
+# 取代 weight-fix 5。对应的新检查见 tests/test_energy_simple_ui.py
+# （test_removed_fields_not_read、test_removed_copy、test_eta_early_note_copy）。
 
 
 # ================================================================ 6.2 每日反馈
