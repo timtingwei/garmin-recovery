@@ -3,8 +3,8 @@
 
 只用规格里的公开接口：
 - garmin_recovery.metrics.energy.ema(values, alpha=0.25)
-- garmin_recovery.report.energy：weight_trend、weight_progress、energy_day、eta_trend、
-  常量 ETA_HALF_LIFE_DAYS
+- garmin_recovery.report.energy：weight_trend、weight_progress、energy_day
+  （energy-simple 删除了第 5 节的新字段和 6.1 的加权平均，见下文对应位置的说明）
 手动体重的接口（GET / PATCH / DELETE /api/weight）见 tests/test_weight_fix_api.py，
 页面静态检查见 tests/test_weight_fix_ui.py。
 
@@ -19,23 +19,17 @@
 from __future__ import annotations
 
 import inspect
-import math
 from collections.abc import Sequence
 from datetime import date, timedelta
 from typing import Any
 
 import pytest
 from deficitworld import (
-    PROGRESS_INTAKES,
     TARGET,
     TREND,
     DeficitWorld,
     ago,
-    eta_weight,
     log_intakes,
-    ref_avg,
-    ref_days,
-    setup_progress,
 )
 from nutritionworld import (
     energy_mod,
@@ -47,7 +41,6 @@ from nutritionworld import (
     ref_ema_old,
     report_energy,
 )
-from streakworld import StreakWorld
 from webworld import TZ_A, TZ_B, D
 
 from garmin_recovery.storage.db import Store
@@ -389,297 +382,12 @@ def test_weight_trend_account_isolation() -> None:
     assert sb["latest_kg"] == pytest.approx(120.0)
 
 
-# ================================================================ 5 预计达成补充
-
-
-NEW_PROGRESS_KEYS = ("latest_kg", "weight_rate_kg", "weight_eta_days", "bmr_gap_pct")
-
-
-def linear_world(target: float | None = 70.25, start: float = 80.0, per_day: float = -0.1,
-                 first: int = 60) -> DeficitWorld:  # fmt: skip
-    """A：D − first … D 每天本地 07:00 称重，从 start 每天变化 per_day；目标 target、0.5 kg/周。"""
-    w = DeficitWorld()
-    for k in range(first + 1):
-        w.ns.add_weight(w.a, morning_utc(ago(first - k)), start + per_day * k)
-    w.ns.set_goal(w.a, target, 0.5)
-    return w
-
-
-def test_progress_new_keys_present() -> None:
-    w = linear_world()
-    wp = progress(w)
-    assert set(wp) >= set(NEW_PROGRESS_KEYS)
-
-
-def test_progress_latest_rate_and_weight_eta() -> None:
-    """验收：weight_rate_kg = 最近 28 天被选用称重的回归斜率 × 7；
-    weight_eta_days = ceil((latest_kg − 目标) ÷ (−weight_rate_kg / 7))。
-    每天 −0.1 kg → −0.7 kg/周；latest = 74.0，目标 70.25 → ceil(37.5) = 38。"""
-    w = linear_world()
-    wp = progress(w)
-    assert wp["latest_kg"] == pytest.approx(74.0)
-    assert wp["weight_rate_kg"] == pytest.approx(-0.7, abs=0.01)
-    assert wp["weight_eta_days"] == 38
-    # 主数字仍按热量缺口口径（这里没有饮食记录）
-    assert wp["days"] is None
-
-
-def test_progress_weight_rate_ignores_older_than_28_days() -> None:
-    """weight_rate_kg 只看最近 28 天：更早的称重（这里高 10 kg）不影响斜率。"""
-    w = DeficitWorld()
-    for i in range(60, 34, -1):
-        w.ns.add_weight(w.a, morning_utc(ago(i)), 90.0)
-    for k in range(26):
-        w.ns.add_weight(w.a, morning_utc(ago(25 - k)), 80.0 - 0.1 * k)
-    w.ns.set_goal(w.a, 70.0, 0.5)
-    wp = progress(w)
-    assert wp["weight_rate_kg"] == pytest.approx(-0.7, abs=0.01)
-    assert wp["latest_kg"] == pytest.approx(77.5)
-
-
-def test_progress_latest_is_selected_weighing() -> None:
-    """latest_kg = 最近一次被选用的称重：今天晚些的称重不被选用。"""
-    w = linear_world()
-    w.ns.add_weight(w.a, morning_utc(D, h=20), 90.0)
-    assert progress(w)["latest_kg"] == pytest.approx(74.0)
-
-
-@pytest.mark.parametrize("per_day", [0.0, 0.1])
-def test_progress_weight_eta_null_when_not_losing(per_day: float) -> None:
-    """验收：速度 ≥ 0 → weight_eta_days = null。"""
-    w = linear_world(start=74.0, per_day=per_day)
-    wp = progress(w)
-    assert wp["weight_rate_kg"] == pytest.approx(per_day * 7, abs=0.01)
-    assert wp["weight_eta_days"] is None
-
-
-def test_progress_weight_eta_null_without_target() -> None:
-    """验收：无目标 → weight_eta_days = null（速度仍然计算）。"""
-    w = linear_world(target=None)
-    wp = progress(w)
-    assert wp["weight_rate_kg"] == pytest.approx(-0.7, abs=0.01)
-    assert wp["weight_eta_days"] is None
-
-
-@pytest.mark.parametrize("target", [74.0, 73.5])
-def test_progress_weight_eta_null_when_reached(target: float) -> None:
-    """验收：已达成 → weight_eta_days = null。体重每天 −0.1 kg 到 73.0（趋势 ≈ 73.3），
-    目标高于最新称重和趋势。"""
-    w = linear_world(target=target, start=79.0)
-    wp = progress(w)
-    assert wp["latest_kg"] == pytest.approx(73.0)
-    assert wp["trend_kg"] < target
-    assert wp["weight_rate_kg"] == pytest.approx(-0.7, abs=0.01)
-    assert wp["weight_eta_days"] is None
-
-
-def test_progress_weight_rate_null_with_too_few_weighings() -> None:
-    """规则同第 4 节：28 天内少于 2 次或首末相隔 < 4 天 →
-    weight_rate_kg、weight_eta_days 为 null。"""
-    w = DeficitWorld()
-    w.ns.add_weight(w.a, morning_utc(ago(50)), 80.0)
-    w.ns.add_weight(w.a, morning_utc(ago(3)), 79.0)
-    w.ns.add_weight(w.a, morning_utc(D), 78.0)
-    w.ns.set_goal(w.a, 70.0, 0.5)
-    wp = progress(w)
-    assert wp["latest_kg"] == pytest.approx(78.0)
-    assert wp["weight_rate_kg"] is None
-    assert wp["weight_eta_days"] is None
-
-
-def test_progress_no_weights_new_fields_null() -> None:
-    """边界：没有任何称重的账号：各新字段为 null，不报错（DeficitWorld 的 B 没有称重）。"""
-    w = DeficitWorld()
-    w.ns.set_goal(w.b, 55.0, 0.5)
-    wp = progress(w, w.b)
-    for key in NEW_PROGRESS_KEYS:
-        assert wp[key] is None, key
-
-
-def test_progress_new_fields_isolated() -> None:
-    """边界（多账号）：B 的称重不影响 A 的 latest / 速度 / 预计天数。"""
-    w = linear_world()
-    before = {k: progress(w)[k] for k in NEW_PROGRESS_KEYS}
-    for k in range(30):
-        w.ns.add_weight(w.b, morning_utc(ago(29 - k), TZ_B), 60.0 + 0.2 * k)
-    w.ns.add_weight(w.b, morning_utc(D, TZ_B, h=6), 150.0)
-    after = {k: progress(w)[k] for k in NEW_PROGRESS_KEYS}
-    assert after == before
-    assert progress(w, w.b)["latest_kg"] == pytest.approx(150.0)
-
-
-# ---------------------------------------------------------------- bmr_gap_pct
-
-
-def test_bmr_gap_pct_formula_lower_than_garmin() -> None:
-    """验收：bmr_gap_pct = 最近 14 天平均 (F − b_ref) ÷ b_ref × 100，四舍五入取整。
-    A：175 cm、1990 年生、男，60 kg → F = 1518.75；Garmin bmr 1800 →
-    (1518.75 − 1800) ÷ 1800 × 100 = −15.625 → −16。"""
-    w = StreakWorld()
-    w.weights(w.a, TZ_A, 60, 0, 60.0)
-    assert progress(w)["bmr_gap_pct"] == -16
-
-
-def test_bmr_gap_pct_small_gap() -> None:
-    """80 kg → F = 1718.75 → −4.51 → −5（B：60 kg 女 → F = 1240.25，Garmin 1300 → −4.60 → −5）。"""
-    w = StreakWorld()
-    w.a_formula()
-    assert progress(w)["bmr_gap_pct"] == -5
-    assert progress(w, w.b)["bmr_gap_pct"] == -5
-
-
-def test_bmr_gap_pct_skips_days_without_formula() -> None:
-    """验收：缺资料（公式不可算）的日子不计入：只有最近 6 天有称重（有趋势），
-    更早的日子没有公式值，结果仍是 −16（而不是被稀释）。"""
-    w = StreakWorld()
-    w.weights(w.a, TZ_A, 5, 0, 60.0)
-    assert progress(w)["bmr_gap_pct"] == -16
-
-
-def test_bmr_gap_pct_null_without_profile_or_weight() -> None:
-    """验收：无法计算为 null。没有称重（StreakWorld A 默认没有称重）→ null；
-    资料没有身高（DeficitWorld A）→ 公式不可算 → null。"""
-    w = StreakWorld()
-    assert progress(w)["bmr_gap_pct"] is None
-    dw = DeficitWorld()
-    for i in range(30, -1, -1):
-        dw.ns.add_weight(dw.a, morning_utc(ago(i)), 75.0)
-    assert progress(dw)["bmr_gap_pct"] is None
-
-
-def test_bmr_gap_pct_isolation() -> None:
-    """多账号：B 的称重不影响 A 的 bmr_gap_pct（A 没有称重 → null）。"""
-    w = StreakWorld()
-    assert progress(w, w.b)["bmr_gap_pct"] == -5
-    assert progress(w)["bmr_gap_pct"] is None
-
-
-# ================================================================ 6.1 加权平均缺口
-
-
-# 缺口都是 500。每 7 天空一天（并且 D−10 没有消耗数据、D−12 没记全），连续完整日都 < 14 天，
-# 校准不启用（k = 1），这样缺口只取决于摄入。
-EVEN = {i: 2000.0 for i in range(1, 31) if i % 7 and i not in (10, 12)}
-
-
-def test_half_life_constant() -> None:
-    """规格 6.1：常量 ETA_HALF_LIFE_DAYS = 7 放在 report/energy.py。"""
-    assert R().ETA_HALF_LIFE_DAYS == 7
-
-
-def test_weighted_avg_all_equal() -> None:
-    """验收：30 天缺口全部相同时 A 等于该值；主 days = ceil((趋势 − 目标) × 7700 ÷ A)。"""
-    dw = DeficitWorld()
-    setup_progress(dw, EVEN)
-    wp = progress(dw)
-    assert wp["complete_days"] == len(EVEN)
-    assert wp["avg_deficit"] == pytest.approx(500.0)
-    assert wp["days"] == math.ceil((TREND - TARGET) * KCAL_PER_KG / 500.0) == 73
-
-
-def test_weighted_avg_yesterday_shift() -> None:
-    """验收：只有昨天缺口不同时，A 偏向昨天的幅度 = w(1) ÷ Σw（Σ 只含计入的日子）。"""
-    dw = DeficitWorld()
-    setup_progress(dw, {**EVEN, 1: 1000.0})  # 昨天缺口 1500，其余 500
-    wp = progress(dw)
-    total = sum(eta_weight(i) for i in EVEN)
-    assert wp["avg_deficit"] == pytest.approx(500.0 + 1000.0 * eta_weight(1) / total)
-    assert wp["days"] == math.ceil((TREND - TARGET) * KCAL_PER_KG / wp["avg_deficit"])
-
-
-def test_weighted_avg_main_days_formula() -> None:
-    """验收：主 days = ceil((趋势 − 目标) × 7700 ÷ A)，A 为 6.1 的加权平均（缺口各不相同）。"""
-    dw = DeficitWorld()
-    setup_progress(dw)
-    wp = progress(dw)
-    a = ref_avg(PROGRESS_INTAKES, 0)
-    assert a is not None
-    assert wp["avg_deficit"] == pytest.approx(a)
-    assert wp["avg_deficit"] != pytest.approx(500.0)  # 等权平均是 500
-    assert (
-        wp["days"] == math.ceil((TREND - TARGET) * KCAL_PER_KG / a) == ref_days(PROGRESS_INTAKES, 0)
-    )
-    assert wp["eta"] == (D + timedelta(days=wp["days"])).isoformat()
-
-
-def test_weighted_avg_recent_week_dominates() -> None:
-    """规格 6.1：半衰期 7 天，最近 7 天的权重合计约占一半（30 天全完整时约 53%）。
-    这里最近 7 天（计入的 6 天）缺口 1000、更早 0 → A ÷ 1000 = Σ_{近 7 天} w ÷ Σ w。"""
-    dw = DeficitWorld()
-    intakes = {i: (1500.0 if i <= 7 else 2500.0) for i in EVEN}
-    setup_progress(dw, intakes)
-    ratio = sum(eta_weight(i) for i in EVEN if i <= 7) / sum(eta_weight(i) for i in EVEN)
-    assert 0.5 < ratio < 0.6
-    assert progress(dw)["avg_deficit"] == pytest.approx(1000.0 * ratio)
-
-
-def test_weighted_avg_overeat_between_7_and_30_day_equal() -> None:
-    """验收：同样一天"吃超"，加权平均下预计天数的增加小于 7 天等权平均、大于 30 天等权平均。"""
-    base_w = DeficitWorld()
-    setup_progress(base_w, EVEN)
-    base = progress(base_w)["days"]
-    over = {**EVEN, 1: 4000.0}  # 昨天缺口 −1500
-    w = DeficitWorld()
-    setup_progress(w, over)
-    days = progress(w)["days"]
-    rem = (TREND - TARGET) * KCAL_PER_KG
-    defs = {i: 2500.0 - kcal for i, kcal in over.items()}
-    eq7 = sum(v for i, v in defs.items() if i <= 7) / sum(1 for i in defs if i <= 7)
-    eq30 = sum(defs.values()) / len(defs)
-    inc7 = math.ceil(rem / eq7) - base
-    inc30 = math.ceil(rem / eq30) - base
-    assert base == 73
-    assert inc30 < days - base < inc7
-    assert (
-        days - base
-        == math.ceil(rem / (500.0 - 2000.0 * eta_weight(1) / sum(eta_weight(i) for i in EVEN)))
-        - base
-    )
-
-
-def test_weighted_avg_excludes_incomplete_and_no_burn_days() -> None:
-    """验收：不完整或没有消耗数据的日子不计入分子也不计入分母。
-    setup_progress 带了 D−10（没有消耗数据，摄入 0）和 D−12（标了没记全，摄入 500）：
-    结果应与完全没有这两天记录的数据集相同。"""
-    with_noise = DeficitWorld()
-    setup_progress(with_noise)
-    clean = DeficitWorld()
-    ns = clean.ns
-    for i in range(60, -1, -1):
-        ns.add_weight(clean.a, morning_utc(ago(i)), TREND)
-    log_intakes(ns, clean.a, PROGRESS_INTAKES)
-    ns.set_goal(clean.a, TARGET, 0.5)
-    a, b = progress(with_noise), progress(clean)
-    assert a["complete_days"] == b["complete_days"] == 10
-    assert a["avg_deficit"] == pytest.approx(b["avg_deficit"])
-    assert a["days"] == b["days"]
-
-
-@pytest.mark.parametrize(("n", "reason"), [(6, "insufficient_days"), (7, None)])
-def test_weighted_avg_min_complete_days(n: int, reason: str | None) -> None:
-    """验收：complete_days < 7 → insufficient_days（规则不变）。"""
-    intakes = dict(list(PROGRESS_INTAKES.items())[:n])
-    dw = DeficitWorld()
-    setup_progress(dw, intakes)
-    wp = progress(dw)
-    assert wp["complete_days"] == n
-    assert wp["reason"] == reason
-    assert wp["days"] == ref_days(intakes, 0)
-
-
-def test_weighted_avg_history_delta_and_eta_trend_share_a() -> None:
-    """验收：history、delta_vs_yesterday、eta_trend 用同一个 A（每天以那天为"今天"加权）。"""
-    intakes = {**PROGRESS_INTAKES, 1: 1000.0, 31: 0.0, 35: 2000.0, 40: 1800.0}
-    dw = DeficitWorld()
-    setup_progress(dw, intakes)
-    wp = progress(dw)
-    expected = [ref_days(intakes, i) for i in range(29, -1, -1)]
-    assert [h["days"] for h in wp["history"]] == expected
-    assert wp["days"] == expected[-1]
-    assert expected[-2] is not None and expected[-1] is not None
-    assert wp["delta_vs_yesterday"] == expected[-2] - expected[-1]
-    pts = R().eta_trend(dw.store, dw.a, ago(29), D)["points"]
-    assert [p["value"] for p in pts] == expected
+# ======================================================== 5 / 6.1（已被 energy-simple 取代）
+#
+# docs/specs/energy-simple.md 3 / 4.2 删除了 latest_kg 以外的第 5 节字段（weight_rate_kg、
+# weight_eta_days 并入主天数，bmr_gap_pct 删除）和 6.1 的加权平均缺口（avg_deficit、
+# complete_days、ETA_HALF_LIFE_DAYS）。原来这两节的用例删除；按称重的主天数（28 天窗口、
+# 速度 ≥ 0、无目标、已达成、称重不足、多账号）见 tests/test_energy_simple_report.py。
 
 
 # ================================================================ 6.2 每日反馈
@@ -688,16 +396,29 @@ def test_weighted_avg_history_delta_and_eta_trend_share_a() -> None:
 FEEDBACK_KEYS = ("fat_g_today", "eta_gain_days")
 
 
-def feedback_world(past_intake: float | None = 2115.0, today_deficit: float | None = 770.0,
-                   *, energy_data: bool = True) -> DeficitWorld:  # fmt: skip
-    """A：体重恒 75、目标 70.3；D−30 … D−1 中 i % 3 ≠ 0 的日子摄入 past_intake（消耗 2500 →
-    缺口 2500 − past_intake；不连续，校准 k = 1）；
-    今天摄入 = Ĉ − today_deficit（projected_burn）。"""
+def feedback_world(
+    past_intake: float | None = 2115.0,
+    today_deficit: float | None = 770.0,
+    *,
+    energy_data: bool = True,
+    per_day: float | None = None,
+) -> DeficitWorld:
+    """A：目标 70.3、每周 0.35 kg；D−30 … D−1 中 i % 3 ≠ 0 的日子摄入 past_intake（不影响速度）；
+    今天摄入 = Ĉ − today_deficit（projected_burn）。
+
+    energy-simple 重写（2.3）：eta_gain_days = round(今天缺口 ÷ (7700 × 每天速度), 1)。
+    per_day 为 None：只称 3 次（D−20、D−10、今天，75 kg）→ 计划模式，每天速度 = 0.35 ÷ 7 = 0.05
+    → 7700 × 0.05 = 385（与原来 A = 385 的数值相同）；per_day 给出：D−60 … D 每天称重、
+    每天变化 per_day → 实际模式。"""
     w = DeficitWorld(energy=energy_data)
     ns = w.ns
-    for i in range(60, -1, -1):
-        ns.add_weight(w.a, morning_utc(ago(i)), TREND)
-    ns.set_goal(w.a, TARGET, 0.5)
+    if per_day is None:
+        for i in (20, 10, 0):
+            ns.add_weight(w.a, morning_utc(ago(i)), TREND)
+    else:
+        for k in range(61):
+            ns.add_weight(w.a, morning_utc(ago(60 - k)), TREND + 3 + per_day * k)
+    ns.set_goal(w.a, TARGET, 0.35)
     if past_intake is not None:
         log_intakes(ns, w.a, {i: past_intake for i in range(1, 31) if i % 3})
     if today_deficit is not None:
@@ -708,17 +429,18 @@ def feedback_world(past_intake: float | None = 2115.0, today_deficit: float | No
 
 
 def test_feedback_basic_770_385() -> None:
-    """验收：今天预计缺口 770 → fat_g_today = 100；A = 385 → eta_gain_days = 2.0。"""
+    """验收：今天预计缺口 770 → fat_g_today = 100；energy-simple 重写：计划模式每天速度 0.05 kg
+    → eta_gain_days = 770 ÷ (7700 × 0.05) = 2.0（原 ÷ A = 385）。"""
     w = feedback_world()
     e = energy(w)
     assert gf(e, "deficit_today") == pytest.approx(770.0)
-    assert progress(w)["avg_deficit"] == pytest.approx(385.0)
+    assert progress(w)["mode"] == "plan"
     assert gf(e, "fat_g_today") == 100
     assert gf(e, "eta_gain_days") == pytest.approx(2.0)
 
 
 def test_feedback_rounding() -> None:
-    """fat_g_today = round(缺口 ÷ 7.7)；eta_gain_days = round(缺口 ÷ A, 1)。
+    """fat_g_today = round(缺口 ÷ 7.7)；eta_gain_days = round(缺口 ÷ (7700 × 0.05), 1)。
     缺口 500 → 64.94 → 65；500 ÷ 385 = 1.2987 → 1.3。"""
     w = feedback_world(today_deficit=500.0)
     e = energy(w)
@@ -756,35 +478,26 @@ def test_feedback_null_deficit() -> None:
         assert gf(e, key) is None, key
 
 
-def test_feedback_a_null() -> None:
-    """验收：A 为 null（过去没有完整日）→ eta_gain_days 为 null，fat_g_today 照常。"""
-    w = feedback_world(past_intake=None)
-    assert progress(w)["avg_deficit"] is None
+@pytest.mark.parametrize("per_day", [0.0, 0.05])
+def test_feedback_speed_not_positive(per_day: float) -> None:
+    """energy-simple 重写（2.3，取代「A 为 null / ≤ 0」）：实际模式速度 ≤ 0（体重不变或在涨）→
+    eta_gain_days 为 null，fat_g_today 照常。"""
+    w = feedback_world(per_day=per_day)
+    assert progress(w)["mode"] == "actual"
     e = energy(w)
     assert gf(e, "fat_g_today") == 100
     assert gf(e, "eta_gain_days") is None
 
 
-@pytest.mark.parametrize("past_intake", [2500.0, 2600.0])
-def test_feedback_a_not_positive(past_intake: float) -> None:
-    """验收：A ≤ 0（过去平均没有缺口）→ eta_gain_days 为 null，fat_g_today 照常。"""
-    w = feedback_world(past_intake=past_intake)
-    assert progress(w)["avg_deficit"] == pytest.approx(2500.0 - past_intake)
+def test_feedback_uses_actual_speed() -> None:
+    """energy-simple 重写（原 test_feedback_uses_weighted_a）：实际模式每天速度 = −v ÷ 7。
+    每天 −0.08 kg → eta_gain_days = round(770 ÷ (7700 × 0.08), 1) = 1.3（原按加权平均 A）。"""
+    w = feedback_world(per_day=-0.08)
+    wp = progress(w)
+    assert wp["mode"] == "actual"
+    assert wp["rate_kg_per_week"] == pytest.approx(-0.56, abs=1e-6)
     e = energy(w)
-    assert gf(e, "fat_g_today") == 100
-    assert gf(e, "eta_gain_days") is None
-
-
-def test_feedback_uses_weighted_a() -> None:
-    """eta_gain_days 的 A 与 avg_deficit 相同（加权平均）：缺口各不相同的数据集。"""
-    w = DeficitWorld()
-    setup_progress(w)  # 今天摄入 100
-    e = energy(w)
-    a = ref_avg(PROGRESS_INTAKES, 0)
-    dt = gf(e, "deficit_today")
-    assert a is not None and dt is not None and dt > 0
-    assert gf(e, "eta_gain_days") == pytest.approx(round(dt / a, 1))
-    assert gf(e, "fat_g_today") == round(dt / 7.7)
+    assert gf(e, "eta_gain_days") == pytest.approx(round(770 / (KCAL_PER_KG * 0.08), 1))
 
 
 def test_feedback_past_days_null() -> None:

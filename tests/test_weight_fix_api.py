@@ -81,8 +81,9 @@ def points(c: TestClient, days: int = 30) -> dict[str, Any]:
     return {p["day"]: p for p in weight_trend_api(c, days)["points"]}
 
 
-PROGRESS_COMPARE = ("trend_kg", "days", "avg_deficit", "latest_kg", "weight_rate_kg",
-                    "weight_eta_days", "remaining_kg")  # fmt: skip
+# energy-simple 4.2：avg_deficit、weight_rate_kg、weight_eta_days 删除，改比较新字段
+PROGRESS_COMPARE = ("trend_kg", "days", "remaining_kg", "mode", "reason", "rate_kg_per_week",
+                    "explain")  # fmt: skip
 
 
 def progress_view(c: TestClient) -> dict[str, Any]:
@@ -494,17 +495,20 @@ def test_store_update_delete_weight_scoped_by_account(w: DeficitWorld) -> None:
 
 
 def test_progress_new_fields_isolation_api() -> None:
-    """边界（多账号）：bob 的称重不影响 alice 的 weight_progress 新字段；bob 没有称重时为 null。"""
+    """边界（多账号）：bob 的称重不影响 alice 的 weight_progress；bob 没有称重时趋势为 null。
+    energy-simple 重写：字段改为 trend_kg、rate_kg_per_week、explain.weigh_ins
+    （原 latest_kg 等）。"""
     dw = DeficitWorld()
     setup_progress(dw)
     alice, bob = dw.alice(), dw.bob()
     before = progress_view(alice)
     wp_b = today_api(bob)["weight_progress"]
-    for key in ("latest_kg", "weight_rate_kg", "weight_eta_days", "bmr_gap_pct"):
-        assert key in wp_b and wp_b[key] is None, key
+    assert wp_b["trend_kg"] is None
     flat(dw, 30, 0, kg=58.0, acc=dw.b, tz=TZ_B)
     assert progress_view(alice) == before
-    assert today_api(bob)["weight_progress"]["latest_kg"] == pytest.approx(58.0)
+    wp_b = today_api(bob)["weight_progress"]
+    assert wp_b["trend_kg"] == pytest.approx(58.0)
+    assert len(wp_b["explain"]["weigh_ins"]) == 28
 
 
 # ================================================================ 未登录
@@ -531,8 +535,11 @@ def test_today_api_new_fields_present() -> None:
     dw = DeficitWorld()
     setup_progress(dw)
     body = today_api(dw.alice())
-    for key in ("latest_kg", "weight_rate_kg", "weight_eta_days", "bmr_gap_pct"):
+    # energy-simple 4.2 重写：第 5 节字段删除，改查新字段
+    for key in ("mode", "note", "rate_kg_per_week", "plan_rate_kg", "explain"):
         assert key in body["weight_progress"], key
+    for key in ("weight_rate_kg", "weight_eta_days", "bmr_gap_pct", "avg_deficit"):
+        assert key not in body["weight_progress"], key
     for key in ("fat_g_today", "eta_gain_days"):
         assert key in body["energy"], key
 

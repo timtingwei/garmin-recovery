@@ -6,21 +6,15 @@
 
 from __future__ import annotations
 
-import math
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from deficitworld import (
-    PROGRESS_INTAKES,
-    TARGET,
-    TREND,
     DeficitWorld,
     act,
     linear_burn_world,
-    ref_avg,
-    ref_days,
     setup_progress,
     stats,
 )
@@ -31,16 +25,13 @@ from unifyworld import (
     DW_C_TODAY,
     DW_Q0_TODAY,
     EX_DAY,
-    EX_INTAKE,
     MET_INTAKE,
     SW_ABAR,
     SW_C_PAST,
     SW_C_TODAY,
-    SW_C_TODAY_FORMULA,
     SW_M,
     SW_Q0_TODAY,
     ago,
-    ds,
     example_world,
     full_day,
     gf,
@@ -54,7 +45,6 @@ from webworld import TZ_A, D
 from garmin_recovery.storage.db import Store
 
 KCAL_PER_KG = 7700
-WINDOW = 30
 
 
 def R() -> Any:
@@ -109,7 +99,8 @@ def streak(w: Any, today: date = D, acc: int | None = None) -> dict[str, Any]:
 def test_example_unified_everywhere() -> None:
     """验收「文首例子（Ē = 300，E = 0，非运动 1500，摄入 1350，r = 50%，k = 1）：
     各处缺口都是 150」：
-    当天卡片、月历、预计达成 used 列表、热量趋势页。旧口径徽章 / 月历是 300（判达成），
+    当天卡片、月历、热量趋势页（energy-simple 删除了 explain.used）。
+    旧口径徽章 / 月历是 300（判达成），
     趋势页 −150。"""
     w = example_world()
     e = eday(w, EX_DAY)
@@ -122,10 +113,7 @@ def test_example_unified_everywhere() -> None:
     assert day["projected_burn"] == pytest.approx(1500.0)
     assert day["status"] == "missed"  # 150 < 0.7 × 275
     assert trend_points(w, ago(6))[EX_DAY.isoformat()]["value"] == pytest.approx(150.0)
-    used = {ds(u["day"]): u for u in explain(w)["used"]}
-    assert used[EX_DAY.isoformat()]["deficit"] == pytest.approx(150.0)
-    assert used[EX_DAY.isoformat()]["burn"] == pytest.approx(1500.0)
-    assert used[EX_DAY.isoformat()]["intake"] == pytest.approx(EX_INTAKE)
+    # energy-simple 4.2：explain 不再有 used 列表（预计达成改按称重），这里不再比较
 
 
 def test_example_streak_not_met() -> None:
@@ -138,13 +126,13 @@ def test_example_streak_not_met() -> None:
 
 
 def test_same_day_same_deficit_everywhere() -> None:
-    """验收「同一天（过去），今日/当天卡片、月历、预计达成 used 列表、热量趋势页的缺口完全相同，
-    = k × S' − 摄入」。k ≠ 1（linear_burn_world：S' = 2400，摄入 2000，k ≈ 1.042）。"""
+    """验收「同一天（过去），今日/当天卡片、月历、热量趋势页的缺口完全相同，
+    = k × S' − 摄入」。k ≠ 1（linear_burn_world：S' = 2400，摄入 2000，k ≈ 1.042）。
+    energy-simple 重写：k 换成 c（calibration_k，按周一更新；数据平稳，c ≈ 2500 ÷ 2400），
+    explain.used 删除，不再比较。"""
     w = linear_burn_world()
     days = cal_days(w)
     pts = trend_points(w, ago(29))
-    used = {ds(u["day"]): u for u in explain(w)["used"]}
-    assert len(used) >= 10
     for i in range(1, 30):
         d = ago(i)
         e = eday(w, d)
@@ -155,8 +143,6 @@ def test_same_day_same_deficit_everywhere() -> None:
         assert gf(e, "projected_burn") == pytest.approx(k * 2400), d
         assert days[d.isoformat()]["deficit"] == pytest.approx(expected), d
         assert pts[d.isoformat()]["value"] == pytest.approx(expected), d
-        assert used[d.isoformat()]["deficit"] == pytest.approx(expected), d
-        assert used[d.isoformat()]["k"] == pytest.approx(k), d
     assert any(abs(gf(eday(w, ago(i)), "calibration_k") - 1) > 0.01 for i in range(1, 30))
 
 
@@ -230,18 +216,20 @@ def test_today_full_day_equals_k_s_prime() -> None:
 
 
 def test_today_formula_bmr() -> None:
-    """公式基础代谢 F = 1718.75：Ĉ = 1718.75 + 100 + 0.5 × 300 = 1968.75。"""
+    """energy-simple 重写（0.3、3）：资料齐全、有称重也不用公式基础代谢，M 换成 b_ref = 1800：
+    Ĉ = 1800 + 100 + 0.5 × 300 = 2050（原 1718.75 + … = 1968.75）。"""
     w = StreakWorld()
     w.a_formula()
-    assert gf(eday(w, D), "projected_burn") == pytest.approx(SW_C_TODAY_FORMULA)
+    assert gf(eday(w, D), "projected_burn") == pytest.approx(SW_C_TODAY)
 
 
 def test_today_no_steps_uses_m_plus_abar() -> None:
-    """1.1：今天 S' 为 None（步数为空）时 Ĉ = k × (M + Ā + E) = 1718.75 + 300 + 0。"""
+    """1.1：今天 S' 为 None（步数为空）时 Ĉ = k × (M + Ā + E)。
+    energy-simple 重写（0.3）：M 换成 b_ref = 1800（资料齐全也一样）→ 1800 + 300 + 0。"""
     w = StreakWorld()
     w.a_formula()
     w.stats(w.a, D, None, 5000, 900)
-    assert gf(eday(w, D), "projected_burn") == pytest.approx(1718.75 + SW_ABAR)
+    assert gf(eday(w, D), "projected_burn") == pytest.approx(SW_M + SW_ABAR)
 
 
 def test_today_negative_active_clipped() -> None:
@@ -365,64 +353,64 @@ def test_eating_budget_raw_meets_target() -> None:
 
 
 def test_burn_breakdown_today() -> None:
-    """接口定义：今天 {kind: today, bmr, bmr_source, fraction, active_so_far = a,
-    rest_fill = (1 − f) × Ā, exercise, k, total = Ĉ}。"""
+    """接口定义：今天 {kind: today, bmr, fraction, active_so_far = a,
+    rest_fill = (1 − f) × Ā, exercise, c, total = Ĉ}（energy-simple 4.2：bmr = b_ref，k 改名为 c，
+    去掉 bmr_source）。"""
     w = StreakWorld()
     bd = gf(eday(w, D), "burn_breakdown")
     assert bd["kind"] == "today"
     assert bd["bmr"] == pytest.approx(SW_M)
-    assert bd["bmr_source"] == "garmin"
+    assert "k" not in bd
     assert bd["fraction"] == pytest.approx(0.5)
     assert bd["active_so_far"] == pytest.approx(100.0)
     assert bd["rest_fill"] == pytest.approx(0.5 * SW_ABAR)
     assert bd["exercise"] == pytest.approx(0.0)
-    assert bd["k"] == pytest.approx(1.0)
+    assert bd["c"] == pytest.approx(1.0)
     assert bd["total"] == pytest.approx(SW_C_TODAY)
 
 
 def test_burn_breakdown_today_adds_up() -> None:
-    """total = k × (bmr + active_so_far + rest_fill + exercise) = projected_burn
-    （DeficitWorld A）。"""
+    """total = c × (bmr + active_so_far + rest_fill + exercise) = projected_burn
+    （DeficitWorld A；energy-simple 4.2：k 改名为 c）。"""
     dw = DeficitWorld()
     e = eday(dw, D)
     bd = gf(e, "burn_breakdown")
     assert bd["exercise"] == pytest.approx(500.0)
     assert bd["rest_fill"] == pytest.approx((1 - 1100 / 1900) * DW_ABAR)
-    assert bd["k"] * (bd["bmr"] + bd["active_so_far"] + bd["rest_fill"] + bd["exercise"]) == (
+    assert bd["c"] * (bd["bmr"] + bd["active_so_far"] + bd["rest_fill"] + bd["exercise"]) == (
         pytest.approx(bd["total"]))  # fmt: skip
     assert bd["total"] == pytest.approx(gf(e, "projected_burn"))
 
 
 def test_burn_breakdown_past() -> None:
-    """接口定义：过去 {kind: past, garmin_active, bmr, bmr_source, fraction, bmr_part = M × f,
-    k, total = C}；StreakWorld D−1：活动 500、M = 1800、f = 1 → 2300。"""
+    """energy-simple 4.2 重写：过去 {kind: past, garmin_active, garmin_bmr, c, total = C}
+    （原 bmr、bmr_source、fraction、bmr_part、k）；
+    StreakWorld D−1：活动 500、Garmin bmr 1800 → 2300。"""
     w = StreakWorld()
     bd = gf(eday(w, ago(1)), "burn_breakdown")
     assert bd["kind"] == "past"
     assert bd["garmin_active"] == pytest.approx(500.0)
-    assert bd["bmr"] == pytest.approx(SW_M)
-    assert bd["bmr_source"] == "garmin"
-    assert bd["fraction"] == pytest.approx(1.0)
-    assert bd["bmr_part"] == pytest.approx(SW_M)
-    assert bd["k"] == pytest.approx(1.0)
+    assert bd["garmin_bmr"] == pytest.approx(1800.0)
+    assert bd["c"] == pytest.approx(1.0)
+    assert "k" not in bd
     assert bd["total"] == pytest.approx(SW_C_PAST)
 
 
 def test_burn_breakdown_past_formula_and_k() -> None:
-    """公式基础代谢、k ≠ 1：total = k × (garmin_active + bmr_part)。"""
+    """energy-simple 重写：total = c × (garmin_active + garmin_bmr)（c ≠ 1）；
+    资料齐全也用 Garmin bmr 原值（原 bmr_source = formula、1718.75）。"""
     w = linear_burn_world()
     e = eday(w, ago(1))
     bd = gf(e, "burn_breakdown")
     assert bd["kind"] == "past"
-    assert bd["k"] == pytest.approx(gf(e, "calibration_k"))
-    assert bd["total"] == pytest.approx(bd["k"] * (bd["garmin_active"] + bd["bmr_part"]))
+    assert bd["c"] == pytest.approx(gf(e, "calibration_k"))
+    assert bd["total"] == pytest.approx(bd["c"] * (bd["garmin_active"] + bd["garmin_bmr"]))
     assert bd["total"] == pytest.approx(gf(e, "projected_burn"))
     s = StreakWorld()
     s.a_formula()
     bd = gf(eday(s, ago(1)), "burn_breakdown")
-    assert bd["bmr_source"] == "formula"
-    assert bd["bmr"] == pytest.approx(1718.75)
-    assert bd["total"] == pytest.approx(500 + 1718.75)
+    assert bd["garmin_bmr"] == pytest.approx(1800.0)
+    assert bd["total"] == pytest.approx(500 + 1800.0)
 
 
 def test_burn_breakdown_none_without_burn() -> None:
@@ -721,174 +709,29 @@ def test_explain_present_only_today(pw: DeficitWorld) -> None:
     assert all("explain" not in h for h in wp["history"])
 
 
-def test_explain_main_numbers(pw: DeficitWorld) -> None:
-    """验收「explain.days = weight_progress.days；kcal_needed = remaining_kg × 7700」。"""
-    wp = progress(pw)
-    ex = wp["explain"]
-    assert ex["trend_kg"] == pytest.approx(TREND)
-    assert ex["latest_kg"] == pytest.approx(TREND)
-    assert ex["target_kg"] == pytest.approx(TARGET)
-    assert ex["remaining_kg"] == pytest.approx(TREND - TARGET)
-    assert ex["kcal_needed"] == pytest.approx(ex["remaining_kg"] * KCAL_PER_KG)
-    assert ex["avg_deficit"] == pytest.approx(wp["avg_deficit"])
-    assert ex["avg_deficit"] == pytest.approx(ref_avg(PROGRESS_INTAKES, 0))
-    assert ex["days"] == wp["days"]
-    assert ex["days"] == ref_days(PROGRESS_INTAKES, 0)
-    assert ex["days"] == math.ceil(round(ex["kcal_needed"] / ex["avg_deficit"], 9))
-    assert ds(ex["window_start"]) == ago(WINDOW).isoformat()
-    assert ds(ex["window_end"]) == ago(1).isoformat()
-    assert ex["half_life_days"] == 7
-
-
-def test_explain_used_rows(pw: DeficitWorld) -> None:
-    """4.1 used：{day, intake, burn = k × S', k, deficit, age, weight = 0.5^(age/7),
-    share = weight ÷ Σweight}，日期升序。"""
-    used = explain(pw)["used"]
-    days = [ds(u["day"]) for u in used]
-    assert days == sorted(days)
-    assert days == [ago(i).isoformat() for i in sorted(PROGRESS_INTAKES, reverse=True)]
-    total_w = sum(0.5 ** (i / 7) for i in PROGRESS_INTAKES)
-    for u in used:
-        i = (D - date.fromisoformat(ds(u["day"]))).days
-        assert u["age"] == i
-        assert u["intake"] == pytest.approx(PROGRESS_INTAKES[i])
-        assert u["k"] == pytest.approx(1.0)
-        assert u["burn"] == pytest.approx(2500.0)
-        assert u["deficit"] == pytest.approx(2500.0 - PROGRESS_INTAKES[i])
-        assert u["weight"] == pytest.approx(0.5 ** (i / 7))
-        assert u["share"] == pytest.approx(0.5 ** (i / 7) / total_w)
-
-
-def test_explain_shares_reproduce_average(pw: DeficitWorld) -> None:
-    """验收「Σ(share × deficit) 与 avg_deficit 的差 < 0.01；Σ share = 1」。"""
-    ex = explain(pw)
-    used = ex["used"]
-    assert sum(u["share"] for u in used) == pytest.approx(1.0, abs=1e-9)
-    assert abs(sum(u["share"] * u["deficit"] for u in used) - ex["avg_deficit"]) < 0.01
-
-
-def test_explain_used_matches_calendar(pw: DeficitWorld) -> None:
-    """验收「used 里每一天的 deficit 与该天月历的 deficit 相同」。"""
-    days = cal_days(pw)
-    for u in explain(pw)["used"]:
-        assert u["deficit"] == pytest.approx(days[ds(u["day"])]["deficit"]), u["day"]
-
-
-def test_explain_excluded_and_window(pw: DeficitWorld) -> None:
-    """验收「excluded 列出窗口内每个不计入的日子和原因；used + excluded = 窗口天数（30）」；
-    「缺失数据不当 0：S' 为 None 的日子不进 used，不进平均」。
-
-    D−10 记录完整但没有手表数据 → no_watch_data；D−12 标了没记全、其余没有饮食记录 → incomplete。"""
-    ex = explain(pw)
-    used = {ds(u["day"]) for u in ex["used"]}
-    excluded = {ds(x["day"]): x["reason"] for x in ex["excluded"]}
-    window = {ago(i).isoformat() for i in range(1, WINDOW + 1)}
-    assert len(ex["used"]) + len(ex["excluded"]) == WINDOW
-    assert used | set(excluded) == window
-    assert not used & set(excluded)
-    assert D.isoformat() not in used | set(excluded)  # 今天不在窗口里
-    assert excluded[ago(10).isoformat()] == "no_watch_data"
-    assert excluded[ago(12).isoformat()] == "incomplete"
-    assert excluded[ago(1).isoformat()] == "incomplete"  # 没有饮食记录
-    assert set(excluded.values()) <= {"incomplete", "no_watch_data"}
-    assert ago(10).isoformat() not in used
-
-
-def test_explain_bmr_and_calibration(pw: DeficitWorld) -> None:
-    """4.1 / 4.4：bmr {source, kcal = 今天的 M, gap_pct}；
-    calibration {k, reason, longest_run, need: 14}。
-
-    DeficitWorld A 没有身高 → garmin，M = b_ref = 1900；完整日最长连续 2 天 → k = 1，校准未启用。"""
-    ex = explain(pw)
-    assert ex["bmr"]["source"] == "garmin"
-    assert ex["bmr"]["kcal"] == pytest.approx(1900.0)
-    assert ex["bmr"]["gap_pct"] == progress(pw)["bmr_gap_pct"]
-    cal_ = ex["calibration"]
-    assert cal_["k"] == pytest.approx(1.0)
-    assert isinstance(cal_["reason"], str) and cal_["reason"]
-    assert cal_["need"] == 14
-    assert cal_["longest_run"] == 2  # (D−3, D−2)、(D−6, D−5)、(D−9, D−8)
-
-
-def test_explain_calibration_enabled() -> None:
-    """k 启用时 calibration.reason 为 null，k 与当天的 calibration_k 相同；longest_run ≥ 14。"""
-    w = linear_burn_world()
-    ex = explain(w)
-    assert ex["calibration"]["reason"] is None
-    assert ex["calibration"]["k"] == pytest.approx(gf(eday(w, D), "calibration_k"))
-    assert ex["calibration"]["longest_run"] >= 14
-    assert ex["calibration"]["need"] == 14
-
-
-def test_explain_by_weight(pw: DeficitWorld) -> None:
-    """4.1 by_weight：{latest_kg, rate_kg_per_week, days = weight_eta_days, points, span_days}。"""
-    wp = progress(pw)
-    bw = wp["explain"]["by_weight"]
-    assert bw["latest_kg"] == pytest.approx(wp["latest_kg"])
-    assert bw["rate_kg_per_week"] == pytest.approx(wp["weight_rate_kg"])
-    assert bw["days"] == wp["weight_eta_days"]
-    assert isinstance(bw["points"], int) and bw["points"] > 0
-    assert isinstance(bw["span_days"], int) and bw["span_days"] >= 0
-
-
-def test_explain_k_not_one_burn_is_k_s_prime() -> None:
-    """used.burn = k × S'（k ≠ 1）。"""
-    w = linear_burn_world()
-    for u in explain(w)["used"]:
-        assert u["burn"] == pytest.approx(u["k"] * 2400)
-        assert u["deficit"] == pytest.approx(u["burn"] - u["intake"])
-
-
-def test_explain_no_goal() -> None:
-    """验收「没有目标 → explain.reason = no_goal」。"""
-    dw = DeficitWorld()
-    setup_progress(dw)
-    ex = explain(dw, acc=dw.b)
-    assert ex["reason"] == "no_goal"
-
-
-def test_explain_insufficient_days_still_lists_used() -> None:
-    """验收「完整日 < 7 → reason = insufficient_days，used 仍列出」。"""
-    dw = DeficitWorld()
-    intakes = {2: 2000.0, 3: 1900.0, 5: 2100.0, 8: 2000.0, 14: 1800.0}
-    setup_progress(dw, intakes)
-    ex = explain(dw)
-    assert ex["reason"] == "insufficient_days"
-    assert [ds(u["day"]) for u in ex["used"]] == [ago(i).isoformat() for i in (14, 8, 5, 3, 2)]
-    assert len(ex["used"]) + len(ex["excluded"]) == WINDOW
-
-
-def test_explain_empty_data() -> None:
-    """边界：没有任何饮食记录 → used 为空，窗口 30 天全部 excluded。"""
-    w = StreakWorld()
-    w.ns.set_goal(w.a, 70.0, 0.5)
-    w.a_formula()
-    ex = explain(w)
-    assert ex["used"] == []
-    assert len(ex["excluded"]) == WINDOW
-    assert ex["avg_deficit"] is None
-    assert ex["days"] is None
+# energy-simple 4.2 取代了 deficit-unify 4.1 的 explain 结构（used / excluded / bmr / calibration /
+# by_weight / avg_deficit / kcal_needed / half_life_days）：原来的 explain 用例删除，
+# 新结构的用例见 tests/test_energy_simple_report.py（test_eta_explain_actual 等）。
 
 
 def test_eta_trend_progress_explain_same(pw: DeficitWorld) -> None:
-    """4.1：eta_trend()["progress"] 也带 explain，与以 end 为今天的 weight_progress 相同。"""
+    """eta_trend()["progress"] 与以 end 为今天的 weight_progress 的 explain 相同
+    （energy-simple 4.2 重写：比较新结构的 days、mode、weigh_ins）。"""
     prog = R().eta_trend(pw.store, pw.a, ago(29), D)["progress"]
-    ex = prog["explain"]
     ref = explain(pw)
-    assert ex["days"] == ref["days"]
-    assert ex["avg_deficit"] == pytest.approx(ref["avg_deficit"])
-    assert [ds(u["day"]) for u in ex["used"]] == [ds(u["day"]) for u in ref["used"]]
-    assert [x["reason"] for x in ex["excluded"]] == [x["reason"] for x in ref["excluded"]]
+    assert prog["days"] == ref["days"]
+    assert prog["mode"] == ref["mode"]
+    assert prog["weigh_ins"] == ref["weigh_ins"]
 
 
 def test_explain_isolation(pw: DeficitWorld) -> None:
-    """多账号：B 的饮食不进入 A 的 used。"""
+    """多账号：B 的称重不进入 A 的 explain.weigh_ins（energy-simple 4.2 重写，原比较 used）。"""
     before = explain(pw)
     for i in range(1, 31):
-        pw.ns.add_log(pw.b, ago(i), "lunch", f"b-{i}", 100.0)
+        pw.ns.add_weight(pw.b, f"{ago(i).isoformat()}T07:00:00Z", 50.0)
     after = explain(pw)
-    assert [ds(u["day"]) for u in after["used"]] == [ds(u["day"]) for u in before["used"]]
-    assert after["avg_deficit"] == pytest.approx(before["avg_deficit"])
+    assert after["weigh_ins"] == before["weigh_ins"]
+    assert after["days"] == before["days"]
 
 
 # ================================================================ kcal_trend

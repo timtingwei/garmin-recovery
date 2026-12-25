@@ -358,11 +358,13 @@ def no_height_full_eat_back(world: World, ns: Any) -> None:
 
 
 def calibration_world(world: World, ns: Any, gap: str | None = None) -> None:
-    """A：Garmin 消耗固定 2400（真实 2500），D−28 … D−1 每天摄入 2000，
+    """A：Garmin 消耗固定 2400（真实 2500），D−60 … D−1 每天摄入 2000
+    （energy-simple 重写，原 D−28），
     D−120 … D−1 每天早上称重，体重每天下降 500/7700 kg（EMA 已稳定，趋势斜率相同）。
 
     gap = "flagged"：D−14 标记"没记全"且摄入记成 9000；gap = "empty"：D−14 没有任何记录。
-    两种情况下最长连续完整区间都是 D−28 … D−15（14 天），k = 2500/2400，建议 = 2500 − 550。
+    energy-simple 重写：窗口 [D−32, D−5] 里 D−14 不计入 Ī（没记全 / 没记录），
+    c = 2500/2400，建议 = 2500 − 550。
 
     deficit-streak 重写：资料去掉身高 → 退回 Garmin 基础代谢，S' = 2400（否则有称重时用公式
     基础代谢）；吃回比例 100 → 过去的日子 P = k × (S − E) + E = k × 2400（今天 E = 0）。
@@ -371,7 +373,10 @@ def calibration_world(world: World, ns: Any, gap: str | None = None) -> None:
     no_height_full_eat_back(world, ns)
     set_burn(world.store, a, days_back(130), 2400)
     linear_weights(ns, a, D - timedelta(days=120), D - timedelta(days=1), 90.0, -LOSS)
-    intakes = {d: 2000.0 for d in days_back(28, D - timedelta(days=1))}
+    # energy-simple 1.1：开始日后头 14 天不参与校正，
+    # 窗口 = [max(周一 − 28, 开始日 + 14), 周一 − 1]；
+    # 从 D−60 起记录，窗口才有 28 天（原来只从 D−28 起记录）
+    intakes = {d: 2000.0 for d in days_back(60, D - timedelta(days=1))}
     gap_day = D - timedelta(days=14)
     if gap == "flagged":
         intakes[gap_day] = 9000.0
