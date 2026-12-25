@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from typing import Any
 
 KCAL_PER_KG = 7700
 DEFAULT_KCAL_PER_STEP = 0.04
@@ -61,59 +62,6 @@ def weekly_rate(points: Sequence[tuple[int, float]]) -> float | None:
     sxx = sum((x - mx) ** 2 for x in xs)
     sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys, strict=True))
     return sxy / sxx * 7
-
-
-def calibration(
-    intakes: Sequence[float | None],
-    burns: Sequence[float | None],
-    trend_kg: Sequence[float | None],
-    complete: Sequence[bool],
-    min_days: int = 14,
-) -> tuple[float, str | None]:
-    """用实际体重变化校准 Garmin 的消耗估算，返回 (k, 未启用原因)。
-
-    序列按天对齐（最近 28 天，最后一项是今天之前的最后一天）；
-    trend_kg 多一项，trend_kg[0] 是窗口开始前一天。
-    取最长的一段"连续记录完整"的区间 [a, b]（长度相同时取较近的一段）：
-        体重变化     = trend_kg[b+1] − trend_kg[a]
-        实际隐含消耗 = (Σ 摄入 − 体重变化 × 7700) / 天数
-        k            = clamp(实际隐含消耗 / 区间内 Garmin 平均消耗, 0.80, 1.20)
-    区间长度 < min_days → (1.0, "calibration_insufficient_days")；
-    区间开始前一天或最后一天的趋势值为 None → (1.0, "calibration_no_trend")；
-    区间内 Garmin 平均消耗 ≤ 0 → (1.0, "calibration_no_burn")。
-    """
-    n = len(intakes)
-    if len(burns) != n or len(complete) != n or len(trend_kg) != n + 1:
-        raise ValueError("trend_kg must have len(intakes) + 1 items; other sequences len(intakes)")
-    best: tuple[int, int] | None = None
-    i = 0
-    while i < n:
-        if not complete[i]:
-            i += 1
-            continue
-        j = i
-        while j + 1 < n and complete[j + 1]:
-            j += 1
-        if best is None or j - i >= best[1] - best[0]:
-            best = (i, j)
-        i = j + 1
-    if best is None or best[1] - best[0] + 1 < min_days:
-        return 1.0, "calibration_insufficient_days"
-    a, b = best
-    start, end = trend_kg[a], trend_kg[b + 1]
-    if start is None or end is None:
-        return 1.0, "calibration_no_trend"
-    days = b - a + 1
-    intake = [v for v in intakes[a : b + 1] if v is not None]
-    burn = [v for v in burns[a : b + 1] if v is not None]
-    if len(intake) < days or not burn:
-        return 1.0, "calibration_insufficient_days"
-    avg_burn = sum(burn) / len(burn)
-    if avg_burn <= 0:  # Garmin 消耗为 0（数据缺失）时无法校准
-        return 1.0, "calibration_no_burn"
-    implied = (sum(intake) - (end - start) * KCAL_PER_KG) / days
-    k = implied / avg_burn
-    return max(K_MIN, min(K_MAX, k)), None
 
 
 def target_deficit(weekly_rate_kg: float) -> float:
@@ -292,25 +240,106 @@ def walk_equivalent(kcal: float, kcal_per_step: float | None) -> tuple[int, int]
     return steps, math.ceil(steps / STEPS_PER_MINUTE)
 
 
-def eta_days(
-    trend_kg: float | None,
-    target_kg: float | None,
-    avg_deficit: float | None,
-    complete_days: int,
-) -> tuple[int | None, str | None]:
-    """预计达成目标体重的天数，返回 (天数, 原因)。
+C_MIN, C_MAX = 0.70, 1.30
+NEED_LOGGED, NEED_WEIGH_INS, NEED_SPAN = 14, 4, 14
 
-    天数 = ceil((趋势体重 − 目标体重) × 7700 / 平均每天缺口)
-    判断顺序：没有目标或趋势 → (None, "no_goal")；剩余 ≤ 0 → (0, "goal_reached")；
-    完整日 < 7 → (None, "insufficient_days")；平均缺口 ≤ 0 → (None, "not_losing")。
+
+def _slope(points: Sequence[tuple[int, float]]) -> float | None:
+    """最小二乘斜率 b = Σ (x − x̄)(y − ȳ) ÷ Σ (x − x̄)²（x = 天序号，y = kg）。
+
+    少于 2 点或 x 全相同 → None。
     """
-    if trend_kg is None or target_kg is None:
-        return None, "no_goal"
-    remaining = trend_kg - target_kg
-    if remaining <= 0:
-        return 0, "goal_reached"
-    if complete_days < MIN_COMPLETE_DAYS or avg_deficit is None:
-        return None, "insufficient_days"
-    if avg_deficit <= 0:
-        return None, "not_losing"
-    return math.ceil(round(remaining * KCAL_PER_KG / avg_deficit, 9)), None
+    if len(points) < 2:
+        return None
+    xs = [float(x) for x, _ in points]
+    ys = [y for _, y in points]
+    mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+    sxx = sum((x - mx) ** 2 for x in xs)
+    if sxx == 0:
+        return None
+    return sum((x - mx) * (y - my) for x, y in zip(xs, ys, strict=True)) / sxx
+
+
+def _enough_weigh_ins(weigh_ins: Sequence[tuple[int, float]]) -> str | None:
+    if len(weigh_ins) < NEED_WEIGH_INS:
+        return "insufficient_weigh_ins"
+    xs = [x for x, _ in weigh_ins]
+    if max(xs) - min(xs) < NEED_SPAN:
+        return "insufficient_span"
+    return None
+
+
+def correction(
+    intakes: Sequence[float],
+    burns: Sequence[float],
+    weigh_ins: Sequence[tuple[int, float]],
+) -> tuple[float, str | None, dict[str, Any]]:
+    """手表消耗的校正系数 c（docs/specs/energy-simple.md 1.2、1.3），返回 (c, 原因, 明细)。
+
+    intakes = 窗口内记全日子的摄入；burns = 窗口内手表消耗 W（不为 None 的日子）；
+    weigh_ins = [(天序号, kg)] 窗口内的有效称重（已排除可疑称重）。
+        平均摄入      Ī = mean(intakes)
+        体重速度      b = 有效称重对日期的最小二乘斜率（kg/天）
+        实际消耗      T = Ī − b × 7700
+        手表平均消耗  W̄ = mean(burns)
+        c             = clamp(T ÷ W̄, 0.70, 1.30)
+    启用条件（按顺序判断，不满足时 c = 1）：记全 ≥ 14 天（insufficient_logs）、
+    有效称重 ≥ 4 次（insufficient_weigh_ins）、首末称重相隔 ≥ 14 天（insufficient_span）、
+    W̄ 有值且 > 0（no_watch_data）。明细里能算的项照常给出，算不出的为 None；
+    clamped 只在 T ÷ W̄ 严格超出 [0.70, 1.30] 时为 True。
+    参考：能量平衡法估计总消耗（Hall KD 2008, Int J Obes 32:573–576，7700 kcal/kg 近似）。
+    """
+    avg_intake = sum(intakes) / len(intakes) if intakes else None
+    b = _slope(weigh_ins)
+    implied = None if avg_intake is None or b is None else avg_intake - b * KCAL_PER_KG
+    avg_watch = sum(burns) / len(burns) if burns else None
+    ratio = None if implied is None or avg_watch is None or avg_watch <= 0 else implied / avg_watch
+    detail: dict[str, Any] = {
+        "avg_intake": avg_intake,
+        "intake_days": len(intakes),
+        "rate_kg_per_day": b,
+        "implied_burn": implied,
+        "avg_watch": avg_watch,
+        "watch_days": len(burns),
+        "raw_ratio": ratio,
+        "clamped": ratio is not None and not C_MIN <= ratio <= C_MAX,
+    }
+    reason: str | None = None
+    if len(intakes) < NEED_LOGGED:
+        reason = "insufficient_logs"
+    else:
+        reason = _enough_weigh_ins(weigh_ins)
+    if reason is None and (avg_watch is None or avg_watch <= 0):
+        reason = "no_watch_data"
+    if reason is not None or ratio is None:
+        detail["clamped"] = False if reason is not None else detail["clamped"]
+        return 1.0, reason or "no_watch_data", detail
+    return max(C_MIN, min(C_MAX, ratio)), None, detail
+
+
+def eta_by_weight(
+    remaining_kg: float | None,
+    weigh_ins: Sequence[tuple[int, float]],
+    plan_rate_kg: float,
+) -> tuple[int | None, str | None, str]:
+    """预计达成天数（energy-simple 第 2 节），返回 (天数, 原因, 模式)。
+
+    实际模式（有效称重 ≥ 4 次且首末相隔 ≥ 14 天）：
+        v = 有效称重的最小二乘斜率 × 7（kg/周），天数 = ceil(R ÷ (−v ÷ 7))
+        v ≥ 0 → (None, not_losing)
+    计划模式（称重不够）：天数 = ceil(R ÷ (每周目标 ÷ 7))，原因 plan；每周目标 ≤ 0 → 天数 None
+    R 为 None → (None, no_goal)；R ≤ 0 → (0, goal_reached)。
+    """
+    mode = "plan" if _enough_weigh_ins(weigh_ins) else "actual"
+    if remaining_kg is None:
+        return None, "no_goal", mode
+    if remaining_kg <= 0:
+        return 0, "goal_reached", mode
+    if mode == "plan":
+        if plan_rate_kg <= 0:
+            return None, "plan", mode
+        return math.ceil(round(remaining_kg / (plan_rate_kg / 7), 9)), "plan", mode
+    b = _slope(weigh_ins)
+    if b is None or b >= 0:
+        return None, "not_losing", mode
+    return math.ceil(round(remaining_kg / -b, 9)), None, mode
