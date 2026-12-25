@@ -126,6 +126,7 @@ async function load() {
     // 「手表校正」一行用今天的 energy.correction（energy-simple 5）
     const t = await fresh(gen, api.today());
     state.baseDay = t.day; state.todayCache[t.day] = t;
+    if (!state.todayDay) state.todayDay = t.day;  // 今日页按 todayDay 取缓存（Codex PR 65）
   }
   if (p === "me" && state.garmin.bound) {
     const [sy, bf] = await fresh(gen, Promise.all([api.syncStatus(), api.backfillStatus()]));
@@ -137,6 +138,7 @@ async function load() {
     if (!state.baseDay) {
       const t = await fresh(gen, api.today());
       state.baseDay = t.day; state.todayCache[t.day] = t;
+      if (!state.todayDay) state.todayDay = t.day;
     }
     const d = state.food.day || state.baseDay;
     state.food.day = d;
@@ -474,6 +476,10 @@ async function savePhotoItems() {
 // "今天吃完了"（deficit-unify 3.1、3.3）：服务器按点击时的已吃和额度判定并锁定，之后不再改判。
 // 锁定为达成：天数 +1 并撒花
 let finishing = false;  // 防止连点
+// 请求返回时用户可能已经切到饮食页：那一页的缓存刚被清掉，要重新加载（Codex PR 65）
+function afterFinish() {
+  if (state.page === "food") go("food"); else render();
+}
 async function finishToday() {
   const t = state.todayCache[state.todayDay];
   if (!t || t.day !== state.baseDay || finishing) return;
@@ -483,7 +489,7 @@ async function finishToday() {
     const fin = await fresh(gen, api.finishToday());
     t.energy.finish = fin; state.calCache = {}; delete state.food.cache[t.day];  // 饮食页共用缺口卡片（Codex PR 65）
     if (fin?.met) { markCelebrated(user, t.day); state.streakPop = true; }
-    render();
+    afterFinish();
     if (fin?.met) confetti();
   } catch (e) { handle(e); } finally { finishing = false; }
 }
@@ -495,7 +501,7 @@ async function undoFinish() {
   try {
     await fresh(gen, api.unfinishToday());
     t.energy.finish = null; state.calCache = {}; delete state.food.cache[t.day];
-    render();
+    afterFinish();
   } catch (e) { handle(e); } finally { finishing = false; }
 }
 // 上线后第一次打开今日页提示一次算法更新（energy-simple 6），记在本设备
