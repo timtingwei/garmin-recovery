@@ -1,6 +1,6 @@
 # 规格：缺口口径统一、达成锁定、预计达成计算过程（deficit-unify）
 
-- 状态：草稿
+- 状态：已审核（2026-12-25，开放问题全部按建议）
 - 分支：feat/deficit-unify（PR A 后端）、feat/deficit-unify-ui（PR B 界面）
 - 来源：2026-12-25 家人反馈两个问题（只记结论，不记具体数值）：
   1. 剩余体重不多，预计达成却要几百天，她无法自己核对
@@ -176,19 +176,50 @@ k 未启用时写明原因和进度，例：「校准未启用：需要连续 14
 algorithms.html 和 docs/algorithms.md 按本规格重写以下各节，每节都是「公式 + 一个代入虚构数字的完整例子」，例子里的数字前后能对上（同一个虚构的人、同一天）：基础代谢（公式 / Garmin、完整度 f）、全天消耗（过去的日子 / 今天预计）、校准系数 k（启用条件、「记全」的含义、±20% 上限）、缺口、可吃额度与吃回、连续达成（锁定、待确认）、预计达成（加权平均、权重占比、按称重速度的参照）。各个 ⓘ 弹层底部链接到对应一节。
 
 ## 接口定义（汇总）
-- metrics/energy.py
-  - 新增 `projected_burn_today(s_prime, bmr, fraction, exercise, avg_nonex_active, k) -> float | None`（1.1）
-  - 新增 `budget(burn, exercise, usual_exercise, k, weekly_rate_kg, eat_back_pct, sex) -> tuple[int | None, int | None, bool]`，返回 (Q, Q₀, 是否触发下限)（第 2 节）
-  - 删除 `projected_burn`、`daily_budget`、`suggested_intake` 中不再使用的部分（调用方一并改）
-  - `deficit_met` 改为 `deficit(burn, intake) -> float | None` 与判定分开；判定规则在 report 层按 3.2 组装
-- report/energy.py
-  - `_Energy` 新增 `burn(day, today)`（C 或 Ĉ）、`deficit(day, today)`、`avg_nonex_active(day)`，所有调用缺口的地方只经过 `deficit()`
-  - `EnergyDay`：`deficit_today` 保留为统一缺口；`deficit_kcal` 改为同值（保留字段名一个版本，前端改完后在 PR B 删除）；新增 `finish`、`burn_breakdown`
-  - `streak_info` 增加 `yesterday_status`
-  - `kcal_trend` 的 value / avg_deficit / theoretical_kg 用统一缺口（正数 = 缺口）
-- nutrition/store.py：`day_finish` 表、`finish_day()`、`unfinish_day()`、`finish_of()`，以及在增删改记录、`set_incomplete` 时删除对应行
-- web/app.py：`POST /api/today/finish`、`DELETE /api/today/finish`
-- 前端：deficit.js、streak.js、today.js、trend.js、me.js（吃回比例说明改为「比平时多做的运动消耗，允许吃回的比例」）、algorithms.html
+
+### PR 划分
+- **PR A 后端**（feat/deficit-unify）：metrics、report、nutrition store、API、scripts/weight_check.py
+- **PR B 界面**（feat/deficit-unify-ui）：前端各 ⓘ 弹层、今日/月历待确认状态、algorithms.html、docs/algorithms.md、去掉 `deficit_kcal` 旧字段
+- 旧测试里断言被取代公式的（deficit-streak 1.2–1.4、3.2 本机存储，deficit-health 的吃回双向），由 Tester 按本规格改写或删除，并在 PR 里逐个列出改了哪个测试、对应本规格哪一条
+
+### metrics/energy.py（纯函数）
+- `projected_burn_today(s_prime: float | None, bmr: float | None, fraction: float | None, exercise: float, avg_nonex_active: float | None, k: float) -> float | None`
+  - s_prime 不为 None：f = fraction（None 按 1），a = max(0, s_prime − bmr × f − exercise)，返回 k × (bmr + a + (1 − f) × (avg_nonex_active or 0) + exercise)；bmr 为 None → None
+  - s_prime 为 None：bmr 为 None → None；否则 k × (bmr + (avg_nonex_active or 0) + exercise)
+- `deficit(burn: float | None, intake: float | None) -> float | None`：任一为 None → None，否则 burn − intake
+- `budget(burn: float | None, exercise: float, usual_exercise: float | None, k: float, weekly_rate_kg: float, eat_back_pct: int, sex: str | None) -> tuple[int | None, int | None, bool]`
+  - 返回 (Q, Q₀, floor_applied)，公式见第 2 节；burn 为 None → (None, None, False)
+- 删除 `projected_burn`、`daily_budget`、`suggested_intake`、`deficit_met`（无其他调用方）。其余函数（ema、calibration、eta_days、streak、best_streak、adjusted_burn 等）签名不变
+- `streak()` / `best_streak()` 的输入允许 `"pending"`：按 True 计（3.2）
+
+### report/energy.py
+- `EnergyDay` 字段（与现在同名的含义按本规格更新）：
+  - `projected_burn`：今天为 Ĉ，过去的日子为 C = k × S'（可为 None）
+  - `deficit_today`、`deficit_kcal`：都等于统一缺口（`deficit_kcal` 在 PR B 删除）；记录不完整的过去日子仍给出数值（只是不计入达成和平均）
+  - `suggested_kcal` = Q，新增 `budget_raw_kcal` = Q₀
+  - `remaining_kcal` = Q − 已吃；`remaining_deficit` = max(0, D − 缺口)
+  - `eat_back_kcal` = r × k × X⁺；`extra_exercise_kcal` = E − Ē（可为负，Ē 为 None → None）
+  - 新增 `finish: dict | None`：今天的 day_finish 行 `{met: bool, intake_kcal, budget_raw_kcal, projected_burn, target_deficit, finished_at}`；只在 day == today 时给，其余为 None
+  - 新增 `burn_breakdown: dict | None`：
+    - 今天：`{"kind": "today", "bmr", "bmr_source", "fraction", "active_so_far", "rest_fill", "exercise", "k", "total"}`（active_so_far = a，rest_fill = (1 − f) × Ā，total = Ĉ）
+    - 过去：`{"kind": "past", "garmin_active", "bmr", "bmr_source", "fraction", "bmr_part", "k", "total"}`（bmr_part = M × f，total = C）
+    - 没有消耗数据 → None
+  - `streak` 增加 `yesterday_status`：`"met" | "pending" | "missed" | "skipped"`，没有饮食记录的账号为 `"skipped"`
+- `deficit_calendar()` 每天增加 `locked: bool`；status 增加 `"pending"`；summary 的 met_days 计锁定达成和实际达成，pending 不计入 met_days 和 complete_days
+- `weight_progress()` 和 `eta_trend()["progress"]` 增加 `explain`（4.1、4.4）
+- `kcal_trend()`：points.value = 统一缺口（正数 = 缺口，今天和不完整的日子为 None），summary.avg_deficit、theoretical_kg（= Σ缺口 ÷ 7700）用统一缺口
+
+### nutrition/store.py
+- `finish_day(account_id: int, day: date | str, *, intake_kcal: float, budget_raw_kcal: float | None, projected_burn: float | None, target_deficit: float, met: bool) -> None`（同一天覆盖）
+- `unfinish_day(account_id: int, day: date | str) -> None`
+- `finish_of(account_id: int, day: date | str) -> dict | None`
+- `finishes_between(account_id: int, start: date, end: date) -> dict[str, dict]`
+- `add_log`、`update_log`（改日期时新旧两天都删）、`delete_log`、`log_combo`、`set_incomplete` 删除受影响日子的 day_finish 行
+
+### web/app.py
+- `POST /api/today/finish` → 200 `{met, intake_kcal, budget_raw_kcal, projected_burn, target_deficit, finished_at}`
+- `DELETE /api/today/finish` → 200 `{"ok": true}`（今天没有锁定也返回 200）
+- 未登录 → 401（同其他接口）；`/api/today` 的 energy 带 `finish`、`burn_breakdown`
 
 ## 验收标准
 
@@ -252,7 +283,7 @@ algorithms.html 和 docs/algorithms.md 按本规格重写以下各节，每节�
 - scripts/weight_check.py（输出改用新口径，并加一段旧/新对照，供冒烟用）
 - tests/...
 
-## 开放问题
+## 开放问题（2026-12-25 已决定：全部按建议）
 1. **改判历史**：新口径会重算过去所有没有锁定的日子（过去从没有锁定记录），历史最长连续、月历可能变化，通常是变少（休息日不再多算运动）。建议：接受，上线时在今日页提示一次「算法更新，历史达成按新口径重算」。另一种是上线前的日子全部冻结为旧结果，要多存一张表
 2. **同步时刻**：有了 pending 之后，早上打开不会再熄灭徽章，但「待确认」要等到 09:00。建议：先不改；如果她经常早于 09:00 看，再在 docker-compose 里把同步时刻加一个 06:00（配置项已有，不用改代码）
 3. **基础代谢口径**：本规格按决定保持公式值。她的公式值比 Garmin 低约 25%，k 最多纠正 20%，且要连续 14 天记全才启用，所以预计天数仍可能偏长。计算过程面板会把这一点写出来。建议：冒烟时把新口径的预计天数和「按称重速度」的天数一起报给你，差距仍大时再单独决定
