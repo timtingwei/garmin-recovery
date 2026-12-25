@@ -481,7 +481,7 @@ async function finishToday() {
   finishing = true;
   try {
     const fin = await fresh(gen, api.finishToday());
-    t.energy.finish = fin; state.calCache = {};
+    t.energy.finish = fin; state.calCache = {}; delete state.food.cache[t.day];  // 饮食页共用缺口卡片（Codex PR 65）
     if (fin?.met) { markCelebrated(user, t.day); state.streakPop = true; }
     render();
     if (fin?.met) confetti();
@@ -494,7 +494,7 @@ async function undoFinish() {
   finishing = true;
   try {
     await fresh(gen, api.unfinishToday());
-    t.energy.finish = null; state.calCache = {};
+    t.energy.finish = null; state.calCache = {}; delete state.food.cache[t.day];
     render();
   } catch (e) { handle(e); } finally { finishing = false; }
 }
