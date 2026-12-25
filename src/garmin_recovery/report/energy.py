@@ -562,7 +562,7 @@ class _Energy:
             "reason": reason,
             "mode": mode,
             "note": "early" if early else None,
-            "rate_kg_per_week": None if slope is None else round(slope, 3),
+            "rate_kg_per_week": slope,  # 不取整：弹层按它代入核对天数（Codex PR 65）
             "plan_rate_kg": self.rate,
         }
 

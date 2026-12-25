@@ -9,6 +9,8 @@ const f2 = (v) => (v == null ? "—" : (Math.round(v * 100) / 100).toFixed(2));
 const f3 = (v) => (v == null ? "—" : (Math.round(v * 1000) / 1000).toFixed(3));
 // c 和每天的体重速度用 4 位：乘出来与显示值差 ≤ 1（体重速度 × 7700 的误差 ≤ 0.39，Codex PR 65）
 const f4 = (v) => (v == null ? "—" : (Math.round(v * 10000) / 10000).toFixed(4));
+// 速度按 4 位有效数字显示：下降很慢时天数对速度很敏感，3 位小数会让手算差好几天（Codex PR 65）
+const sig = (v) => (v == null ? "—" : Number(v.toPrecision(4)).toString());
 const md = (iso) => `${+iso.slice(5, 7)}/${+iso.slice(8, 10)}`;
 // 负数加括号，代入时不会和减号混在一起
 const paren = (s, v) => (v < 0 ? `(${s})` : s);
@@ -100,7 +102,7 @@ export function remainingInfo(en) {
 export function etaInfo(ex) {
   if (!ex || ex.remaining_kg == null) return "";
   const R = ex.remaining_kg;
-  const step1 = eq("剩余 = 趋势体重 − 目标", `${f2(ex.trend_kg)} − ${f2(ex.target_kg)}`, `${f2(R)} kg`)
+  const step1 = eq("剩余 = 趋势体重 − 目标", `${f3(ex.trend_kg)} − ${f2(ex.target_kg)}`, `${f3(R)} kg`)
     + (ex.latest_kg != null ? note(`最近一次称重 ${f2(ex.latest_kg)} kg。趋势线是平滑后的体重，单次称重会受水分影响`) : "");
   if (R <= 0) return info(`${step1}${note("已达成目标体重")}`, "/algorithms.html#eta");
   const rows = (ex.weigh_ins || []).map((w) => w.used
@@ -110,12 +112,12 @@ export function etaInfo(ex) {
   let step2, step3;
   if (ex.mode === "actual") {
     const v = ex.rate_kg_per_week;
-    step2 = `<p><b>速度</b>：最近 4 周 ${n} 次称重的回归 = ${v == null ? "—" : f3(v)} kg/周</p>`;
+    step2 = `<p><b>速度</b>：最近 4 周 ${n} 次称重的回归 = ${sig(v)} kg/周</p>`;
     step3 = v == null || v >= 0 ? note("最近 4 周体重没有下降，暂时算不出天数")
-      : eq("天数 = 剩余 ÷ (−v ÷ 7)", `${f2(R)} ÷ (${f3(-v)} ÷ 7)`, `${ex.days} 天（向上取整）`);
+      : eq("天数 = 剩余 ÷ (−v ÷ 7)", `${f3(R)} ÷ (${sig(-v)} ÷ 7) = ${f1(R / (-v / 7))}`, `${ex.days} 天（向上取整）`);
   } else {
     step2 = `<p><b>速度</b>：按计划每周 ${ex.plan_rate_kg} kg；称满 2 周、至少 4 次后改按实际（最近 4 周有效称重 ${n} 次，首末相隔 ${ex.span_days} 天）</p>`;
-    step3 = ex.plan_rate_kg > 0 ? eq("天数 = 剩余 ÷ (每周目标 ÷ 7)", `${f2(R)} ÷ (${ex.plan_rate_kg} ÷ 7)`, `${ex.days} 天（向上取整）`) : "";
+    step3 = ex.plan_rate_kg > 0 ? eq("天数 = 剩余 ÷ (每周目标 ÷ 7)", `${f3(R)} ÷ (${ex.plan_rate_kg} ÷ 7) = ${f1(R / (ex.plan_rate_kg / 7))}`, `${ex.days} 天（向上取整）`) : "";
   }
   const table = rows ? `<table class="ix-tab"><tr><th>日期</th><th>体重</th><th></th></tr>${rows}</table>` : "";
   const early = ex.note === "early" ? note("前几周含较多水分，通常偏快") : "";
