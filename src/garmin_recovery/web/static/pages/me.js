@@ -1,3 +1,4 @@
+import { correctionInfo } from "../explain.js";
 import { esc } from "../util.js";
 
 const sel = (id, opts, cur) => `<select id="${id}" data-setting="${id}">${opts.map(([v, t]) => `<option value="${v}" ${String(cur) === String(v) ? "selected" : ""}>${t}</option>`).join("")}</select>`;
@@ -165,11 +166,19 @@ export function render(state) {
       ${set("目标体重", "不填表示只看趋势", `<input id="goalTarget" data-goal type="number" step="0.5" min="20" max="300" value="${state.goal?.target_kg ?? ""}" placeholder="kg" style="width:6em;font:inherit;color:var(--fg);background:var(--surface-2);border:1px solid var(--line);border-radius:8px;padding:4px 8px">`)}
       ${set("每周减重速度", "建议摄入据此计算，不低于安全下限", `<select id="goalRate" data-goal>${[0, 0.25, 0.5, 0.75, 1].map((v) => `<option value="${v}" ${Number(state.goal?.weekly_rate_kg ?? 0.5) === v ? "selected" : ""}>${v} kg</option>`).join("")}</select>`)}
       ${set("运动消耗吃回比例", "比平时多运动消耗的热量，允许吃回的比例", `<select id="goalEatBack" data-goal>${[0, 25, 50, 75, 100].map((v) => `<option value="${v}" ${Number(state.goal?.eat_back_pct ?? 50) === v ? "selected" : ""}>${v}%</option>`).join("")}</select>`)}
+      ${correctionRow(state)}
     </section>` : ""}
     ${me.is_admin ? familyCard(state) : ""}
     ${accountCard(me, ui)}
     <section class="card"><h2>帮助</h2>${set("算法说明", "恢复、负荷、睡眠、缺口、预计天数是怎么算的", '<a class="add" href="/algorithms.html" target="_blank" rel="noopener">查看</a>')}</section>
   </div>`;
+}
+
+// 「手表校正」一行（energy-simple 5）：本周的校正系数一句话 + ⓘ（四行算式）；数据来自 /api/today 的 energy.correction
+function correctionRow(state) {
+  const cor = state.todayCache?.[state.baseDay]?.energy?.correction;
+  if (!cor) return "";
+  return `<div class="set"><span class="k">手表校正 ${correctionInfo(cor)}<small>${esc(cor.sentence)}</small></span><span class="num">${cor.reason ? "未启用" : "× " + cor.c.toFixed(2)}</span></div>`;
 }
 
 // 今日、趋势、运动页：还没绑定 Garmin 时显示

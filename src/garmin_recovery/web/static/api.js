@@ -26,6 +26,8 @@ export const api = {
   me: () => req("GET", "/api/me"),
   settings: (changes) => req("PATCH", "/api/me/settings", changes),
   today: (date) => req("GET", "/api/today" + (date ? `?date=${date}` : "")),
+  finishToday: () => req("POST", "/api/today/finish"),  // 只能锁今天，不带日期（deficit-unify 3.1）
+  unfinishToday: () => req("DELETE", "/api/today/finish"),
   deficitCalendar: (month) => req("GET", "/api/deficit/calendar" + (month ? `?month=${month}` : "")),
   trends: (metric, days) => req("GET", `/api/trends?metric=${metric}&days=${days}`),
   activities: (before, limit = 30) =>

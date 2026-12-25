@@ -1,7 +1,7 @@
 import { css } from "../charts.js";
 import { deficitCard } from "../deficit.js";
-import { bmrGapTip, weightEtaLine } from "../progress.js";
-import { isDone, streakCard, todayMet } from "../streak.js";
+import { etaInfo } from "../explain.js";
+import { streakCard, todayMet } from "../streak.js";
 import { REASON, ZONE_CLASS, ZONE_TEXT, esc, hm, localTime, ring, typeName } from "../util.js";
 
 const md = (iso) => `${+iso.slice(5, 7)}月${+iso.slice(8, 10)}日`;
@@ -20,14 +20,18 @@ function spark(history) {
   return `<svg class="spark" viewBox="0 0 120 30" aria-hidden="true"><path d="${d}" fill="none" stroke="${css("--accent")}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
 }
 
+// 减重进度（energy-simple 2）：剩余 ÷ 最近 4 周体重下降速度；称重不够时按计划速度，并标明
 function progressCard(wp) {
   const head = `距目标 ${wp.target_kg} kg 还差 <b>${wp.remaining_kg == null ? "—" : Math.max(0, wp.remaining_kg).toFixed(1)}</b> kg`;
+  const plan = wp.mode === "plan" ? `<span class="sub">按计划每周 ${wp.plan_rate_kg} kg</span>` : "";
+  const delta = wp.delta_vs_yesterday == null ? "" : wp.delta_vs_yesterday > 0 ? `<span class="pill good">比昨天 ↓${wp.delta_vs_yesterday} 天</span>` : wp.delta_vs_yesterday < 0 ? `<span class="pill warn">比昨天 ↑${-wp.delta_vs_yesterday} 天</span>` : '<span class="pill">持平</span>';
   const body = wp.reason === "goal_reached" ? '<p class="advice">已达成目标体重</p>'
-    : wp.reason === "insufficient_days" ? `<p class="reason">记录满 7 天后显示预计时间（目前 ${wp.complete_days} 天）</p>`
-    : wp.reason === "not_losing" ? '<p class="reason">按最近节奏体重不会下降</p>'
-    : wp.days > 3650 || !wp.eta ? '<p class="reason">按最近节奏需要超过 10 年，缺口太小了</p>'
-    : `<div class="row"><span>按最近节奏约 <span class="big">${wp.days}</span> 天<span class="sub">（${md(wp.eta)}）</span></span>${wp.delta_vs_yesterday == null ? "" : wp.delta_vs_yesterday > 0 ? `<span class="pill good">比昨天 ↓${wp.delta_vs_yesterday} 天</span>` : wp.delta_vs_yesterday < 0 ? `<span class="pill warn">比昨天 ↑${-wp.delta_vs_yesterday} 天</span>` : '<span class="pill">持平</span>'}</div>`;
-  return `<section class="card" id="d-progress"><h2>减重进度</h2><p>${head}</p>${body}${weightEtaLine(wp)}${bmrGapTip(wp)}${spark(wp.history)}</section>`;
+    : wp.reason === "not_losing" ? `<p class="reason">最近 4 周体重没有下降，暂时算不出天数 ${etaInfo(wp.explain)}</p>`
+    : wp.days == null ? '<p class="reason">需要至少一次称重才能估算</p>'
+    : wp.days > 3650 || !wp.eta ? `<p class="reason">按现在的速度需要超过 10 年 ${etaInfo(wp.explain)}</p>`
+    : `<div class="row"><span>${wp.mode === "plan" ? "按计划" : "按最近 4 周的速度"}约 <span class="big">${wp.days}</span> 天${etaInfo(wp.explain)}<span class="sub">（${md(wp.eta)}）</span></span>${delta}</div>${plan}`;
+  const early = wp.note === "early" ? '<p class="reason">前几周含较多水分，通常偏快</p>' : "";
+  return `<section class="card" id="d-progress"><h2>减重进度</h2><p>${head}</p>${body}${early}${spark(wp.history)}</section>`;
 }
 
 // 本周一到周日的状态（月历接口，按月缓存在 state.calCache）；还没加载完时返回 null
@@ -47,19 +51,20 @@ export function weekOf(day, baseDay, calCache) {
   return out;
 }
 
-// 今日缺口 + 连续达成两张卡片（规格 3.1、3.2）
+// 今日缺口 + 连续达成两张卡片（规格 3.1、3.2；锁定读服务器 energy.finish，deficit-unify 3.3）
 function energyCards(state, t) {
-  const en = t.energy, isToday = t.day === state.baseDay, user = state.me.username;
+  const en = t.energy, isToday = t.day === state.baseDay;
   const canFinish = isToday && en.complete;  // 今天有饮食记录且没标"没记全"
-  const done = canFinish && isDone(user, t.day, en.intake_kcal);
+  const fin = isToday ? en.finish : null;
   const finish = !canFinish ? ""
-    : done ? '<button class="dc-done on" data-undo-finish>✓ 已点"今天吃完了"（再记吃的会自动取消）</button>'
+    : fin ? `<span class="dc-done on">✓ 已点"今天吃完了"${fin.met ? "，已锁定达成" : ""}</span><button class="more" data-undo-finish>撤销</button>`
     : '<button class="dc-done" data-finish-today>今天吃完了</button>';
-  const buttons = `<div class="dc-btns"><button class="more" data-goto-food>记录饮食</button>${finish}</div>`;
-  const met = todayMet(en, done);
-  const gap = done && !met && en.deficit_today != null ? en.target_deficit - en.deficit_today : null;
+  const buttons = `<div class="dc-btns"><button class="more" data-goto-food>记录饮食</button>${finish}</div>`
+    + (fin ? '<p class="reason">再记、改、删今天的饮食会自动取消，需要重新点</p>' : "");
+  const met = todayMet(en);
+  const gap = fin && !fin.met ? Math.max(0, (fin.intake_kcal || 0) - (fin.budget_raw_kcal || 0)) : null;
   const streak = en.streak ? streakCard(en.streak, { isToday, met, gap, week: weekOf(t.day, state.baseDay, state.calCache), pop: state.streakPop }) : "";
-  return deficitCard(en, { isToday, done, buttons, id: "d-deficit" }) + streak;
+  return deficitCard(en, { isToday, buttons, id: "d-deficit" }) + streak;
 }
 
 export function render(state, t) {

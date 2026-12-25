@@ -591,6 +591,7 @@ class _Energy:
             "rate_kg_per_week": eta["rate_kg_per_week"],
             "plan_rate_kg": eta["plan_rate_kg"],
             "days": eta["days"],
+            "note": eta["note"],
             "window_start": lo.isoformat(),
             "window_end": today.isoformat(),
             "weigh_ins": rows,

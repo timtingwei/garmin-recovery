@@ -6,7 +6,7 @@ import * as photo from "./pages/photo.js";
 import * as sport from "./pages/sport.js";
 import * as today from "./pages/today.js";
 import * as trend from "./pages/trend.js";
-import { clearDone, confetti, lateCelebration, markCelebrated, markDone, needLateCelebration, todayMet } from "./streak.js";
+import { confetti, lateCelebration, markCelebrated, needLateCelebration } from "./streak.js";
 
 const $ = (s) => document.querySelector(s);
 const ICONS = {
@@ -122,6 +122,11 @@ async function load() {
     [state.family, state.members] = await fresh(gen, Promise.all([api.family(), api.members()]));
   }
   if ((p === "me" || p === "food") && !state.goal) state.goal = await fresh(gen, api.goal());
+  if (p === "me" && state.me.settings.show_food && state.garmin.bound && !state.todayCache[state.baseDay]) {
+    // 「手表校正」一行用今天的 energy.correction（energy-simple 5）
+    const t = await fresh(gen, api.today());
+    state.baseDay = t.day; state.todayCache[t.day] = t;
+  }
   if (p === "me" && state.garmin.bound) {
     const [sy, bf] = await fresh(gen, Promise.all([api.syncStatus(), api.backfillStatus()]));
     setSyncStatus(sy, bf);
@@ -197,7 +202,7 @@ async function go(page) {
   try { history.replaceState(null, "", "#" + page); } catch (_) {}
   render();
   // 加载期间用户已切到别的页面：不重绘（那一页由它自己的 go 负责）
-  try { await load(); if (state.page === page) { render(); maybeLateCelebration(); } } catch (e) { handle(e); }
+  try { await load(); if (state.page === page) { render(); maybeLateCelebration(); maybeAlgoNotice(); } } catch (e) { handle(e); }
 }
 function handle(e) {
   if (e instanceof Stale) return;  // 换了用户，丢弃旧请求的结果
@@ -466,19 +471,53 @@ async function savePhotoItems() {
   state.food.photo = null; await go("food");
 }
 
-// "今天吃完了"（规格 3.2）：记下点击时的已吃合计；缺口够就算今天达成，天数 +1 并撒花
-function finishToday() {
+// "今天吃完了"（deficit-unify 3.1、3.3）：服务器按点击时的已吃和额度判定并锁定，之后不再改判。
+// 锁定为达成：天数 +1 并撒花
+let finishing = false;  // 防止连点
+async function finishToday() {
   const t = state.todayCache[state.todayDay];
-  if (!t || t.day !== state.baseDay) return;
-  const en = t.energy, user = state.me.username;
-  markDone(user, t.day, en.intake_kcal);
-  if (todayMet(en, true)) { markCelebrated(user, t.day); state.streakPop = true; render(); confetti(); }
-  else render();
+  if (!t || t.day !== state.baseDay || finishing) return;
+  const gen = state.gen, user = state.me.username;
+  finishing = true;
+  try {
+    const fin = await fresh(gen, api.finishToday());
+    t.energy.finish = fin; state.calCache = {};
+    if (fin?.met) { markCelebrated(user, t.day); state.streakPop = true; }
+    render();
+    if (fin?.met) confetti();
+  } catch (e) { handle(e); } finally { finishing = false; }
+}
+async function undoFinish() {
+  const t = state.todayCache[state.todayDay];
+  if (!t || t.day !== state.baseDay || finishing) return;
+  const gen = state.gen;
+  finishing = true;
+  try {
+    await fresh(gen, api.unfinishToday());
+    t.energy.finish = null; state.calCache = {};
+    render();
+  } catch (e) { handle(e); } finally { finishing = false; }
+}
+// 上线后第一次打开今日页提示一次算法更新（energy-simple 6），记在本设备
+const ALGO_KEY = "gr.algo-notice";
+const ALGO_VERSION = "energy-simple";
+function maybeAlgoNotice() {
+  if (state.page !== "today" || !state.me.settings.show_food) return;
+  try {
+    if (localStorage.getItem(ALGO_KEY) === ALGO_VERSION) return;
+    localStorage.setItem(ALGO_KEY, ALGO_VERSION);
+  } catch (_) { return; }
+  const t = document.createElement("div");
+  t.className = "toast";
+  t.setAttribute("role", "status");
+  t.innerHTML = '<span>算法已更新：消耗改用手表数据并按你的体重校正，过去的达成已按新算法重新计算</span><button type="button" aria-label="关闭">×</button>';
+  t.querySelector("button").onclick = () => t.remove();
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), 9000);
 }
 // 饮食数据变化后：清掉受影响的缓存（饮食、今日热量环、热量和体重趋势）。
-// intakeDay = 改了哪天的饮食记录；改的是今天时取消"今天吃完了"，需要重新确认（规格 3.2，Codex PR 47）
-function foodChanged(intakeDay = null) {
-  if (intakeDay && intakeDay === state.baseDay) clearDone();
+// 改了当天的饮食记录时，服务器会删除那天的"今天吃完了"锁定（deficit-unify 3.1），这里只需重新加载
+function foodChanged() {
   clearFoodCaches(); state.todayCache = {}; state.calCache = {};
   for (const k of Object.keys(state.trend.data)) if (/^(kcal|weight|eta):/.test(k)) delete state.trend.data[k];
 }
@@ -582,7 +621,7 @@ document.addEventListener("click", async (e) => {
     }
     if (t.hasAttribute("data-goto-food")) return go("food");
     if (t.hasAttribute("data-finish-today")) return finishToday();
-    if (t.hasAttribute("data-undo-finish")) { clearDone(); return render(); }
+    if (t.hasAttribute("data-undo-finish")) return undoFinish();
     if (t.dataset.calMonth) { Object.assign(state.trend, { month: t.dataset.calMonth, calSel: null }); return go("trend"); }
     if (t.dataset.calDay) { state.trend.calSel = t.dataset.calDay; return render(); }
     if (t.hasAttribute("data-sync-now")) return syncNow();
