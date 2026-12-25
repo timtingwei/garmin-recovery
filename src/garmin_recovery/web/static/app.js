@@ -476,9 +476,10 @@ async function savePhotoItems() {
 // "今天吃完了"（deficit-unify 3.1、3.3）：服务器按点击时的已吃和额度判定并锁定，之后不再改判。
 // 锁定为达成：天数 +1 并撒花
 let finishing = false;  // 防止连点
-// 请求返回时用户可能已经切到饮食页：那一页的缓存刚被清掉，要重新加载（Codex PR 65）
+// 请求返回时用户可能已经切到别的页面（饮食页、缺口月历……）：它们的缓存刚被清掉，
+// 只重绘会停在"加载中…"，所以不在今日页时一律重新加载当前页（Codex PR 65）
 function afterFinish() {
-  if (state.page === "food") go("food"); else render();
+  if (state.page === "today") render(); else go(state.page);
 }
 async function finishToday() {
   const t = state.todayCache[state.todayDay];
