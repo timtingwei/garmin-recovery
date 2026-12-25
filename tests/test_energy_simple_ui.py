@@ -564,3 +564,86 @@ def test_algorithms_page_served(client: TestClient) -> None:
     resp = client.get("/algorithms.html")
     assert resp.status_code == 200
     assert missing(text_of(resp.text), FIVE) == []
+
+
+# ======================================================= Codex PR 65：吃完了 / 撤销后饮食页缓存失效
+
+
+def _match_brace(code: str, i: int) -> int:
+    """code[i] == "{"，返回配对的 "}" 的位置（跳过字符串和模板字符串里的括号）。"""
+    depth, n = 0, len(code)
+    while i < n:
+        ch = code[i]
+        if ch in "'\"`":
+            q, i = ch, i + 1
+            while i < n and code[i] != q:
+                if code[i] == "\\":
+                    i += 1
+                elif q == "`" and code.startswith("${", i):
+                    i = _match_brace(code, i + 1)
+                i += 1
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    raise AssertionError("app.js 括号不配对")
+
+
+_FUNC_HEADS = [
+    re.compile(r"\b(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{"),
+    re.compile(
+        r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?"
+        r"(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>\s*\{"
+    ),
+]
+_FOOD_CACHE_CLEARED = re.compile(
+    r"\bdelete\s+state\.food\.cache\s*\["
+    r"|\bstate\.food\.cache\s*=(?!=)"
+    r"|\bstate\.food\.cache\s*\[[^\]]+\]\s*=(?!=)\s*(?:null|undefined|void\s+0)\b"
+)
+
+
+def _function_bodies(code: str) -> dict[str, str]:
+    out = {}
+    for rx in _FUNC_HEADS:
+        for m in rx.finditer(code):
+            start = m.end() - 1
+            out[m.group(1)] = code[start : _match_brace(code, start) + 1]
+    return out
+
+
+def _clears_food_cache(name: str, bodies: dict[str, str]) -> bool:
+    """函数体里直接让 state.food.cache（或其中一天）失效，或直接调用了一个自身这样做的具名函数
+    （如 clearFoodCaches）。只看一层：不顺着 render / 错误处理等间接调用找，否则出错路径里的
+    清缓存也会被算上。"""
+    body = bodies[name]
+    if _FOOD_CACHE_CLEARED.search(body):
+        return True
+    return any(
+        _FOOD_CACHE_CLEARED.search(ob)
+        for other, ob in bodies.items()
+        if other != name and re.search(rf"(?<![\w$.]){re.escape(other)}\s*\(", body)
+    )
+
+
+@pytest.mark.parametrize("call", ["finishToday", "unfinishToday"])
+def test_finish_invalidates_food_cache(call: str) -> None:
+    """Codex PR 65：饮食页和今日页共用缺口卡片（含 energy.finish）。app.js 里调用
+    api.finishToday / api.unfinishToday 的每个具名函数，都要让饮食页缓存 state.food.cache 失效
+    （delete 当天、整个清空，或直接调用一个这样做的函数），否则回到饮食页仍显示旧的锁定状态。"""
+    code = strip_js_comments(_read(STATIC / "app.js"))
+    bodies = _function_bodies(code)
+    callers = [
+        name
+        for name, body in bodies.items()
+        if re.search(rf"\bapi\s*\.\s*{call}\s*\(", body)
+        and not any(  # 只看最内层：外层函数包含内层函数体时跳过外层
+            o != name and re.search(rf"\bapi\s*\.\s*{call}\s*\(", ob) and ob in body
+            for o, ob in bodies.items()
+        )
+    ]
+    assert callers, f"app.js 里找不到调用 api.{call}() 的具名函数"
+    assert [n for n in callers if not _clears_food_cache(n, bodies)] == []
