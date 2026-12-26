@@ -393,7 +393,8 @@ def test_replaced_functions_removed(name: str) -> None:
 
 @pytest.mark.parametrize(
     "name",
-    ["ema", "calibration", "eta_days", "streak", "best_streak", "adjusted_burn", "day_fraction",
+    # energy-simple 3：calibration、eta_days 删除（见 tests/test_energy_simple_metrics.py）
+    ["ema", "streak", "best_streak", "adjusted_burn", "day_fraction",
      "bmr_mifflin", "walk_equivalent", "target_deficit"],
 )  # fmt: skip
 def test_other_functions_kept(name: str) -> None:

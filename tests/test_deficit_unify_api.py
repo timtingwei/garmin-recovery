@@ -351,9 +351,10 @@ def test_today_energy_new_fields(w: StreakWorld) -> None:
     bd = e["burn_breakdown"]
     assert bd["kind"] == "today"
     assert bd["total"] == pytest.approx(SW_C_TODAY)
-    assert bd["bmr_source"] == e["bmr_source"]
-    assert set(bd) >= {"kind", "bmr", "bmr_source", "fraction", "active_so_far", "rest_fill",
-                       "exercise", "k", "total"}  # fmt: skip
+    # energy-simple 4.2：k 改名为 c，去掉 bmr_source
+    assert set(bd) >= {"kind", "bmr", "fraction", "active_so_far", "rest_fill",
+                       "exercise", "c", "total"}  # fmt: skip
+    assert "k" not in bd
 
 
 def test_past_day_energy_fields(w: StreakWorld) -> None:
@@ -363,8 +364,9 @@ def test_past_day_energy_fields(w: StreakWorld) -> None:
     assert e["finish"] is None
     bd = e["burn_breakdown"]
     assert bd["kind"] == "past"
-    assert set(bd) >= {"kind", "garmin_active", "bmr", "bmr_source", "fraction", "bmr_part", "k",
-                       "total"}  # fmt: skip
+    # energy-simple 4.2：过去 {kind, garmin_active, garmin_bmr, c, total}
+    assert set(bd) >= {"kind", "garmin_active", "garmin_bmr", "c", "total"}
+    assert "k" not in bd
     assert bd["total"] == pytest.approx(e["projected_burn"])
     assert e["deficit_kcal"] == pytest.approx(e["deficit_today"])
     assert e["deficit_today"] == pytest.approx(2300 - MET_INTAKE)
@@ -391,16 +393,21 @@ def test_food_energy_same_budget_raw(w: StreakWorld) -> None:
 
 
 def test_today_weight_progress_has_explain(w: StreakWorld) -> None:
-    """4.1：/api/today 的 weight_progress 和 /api/trends?metric=eta 的 progress 带 explain。"""
+    """/api/today 的 weight_progress 带 explain；/api/trends?metric=eta 的 progress 本身就是
+    explain（energy-simple 4.2 重写：原断言 progress["explain"]，并断言 explain.reason = no_goal，
+    新 explain 结构里没有 reason）。"""
     c = w.alice()
     r = c.get("/api/today")
     assert r.status_code == 200, r.text
-    ex = r.json()["weight_progress"]["explain"]
-    assert isinstance(ex, dict)
-    assert ex["reason"] == "no_goal"
+    wp = r.json()["weight_progress"]
+    assert isinstance(wp["explain"], dict)
+    assert wp["reason"] == "no_goal"
     r = c.get("/api/trends", params={"metric": "eta", "days": 30})
     assert r.status_code == 200, r.text
-    assert isinstance(r.json()["progress"]["explain"], dict)
+    prog = r.json()["progress"]
+    assert isinstance(prog, dict)
+    assert {"mode", "weigh_ins"} <= set(prog)
+    assert prog == wp["explain"]
 
 
 def test_kcal_trend_api_positive_deficit(w: StreakWorld) -> None:
@@ -460,7 +467,8 @@ def test_b_streak_ignores_a_lock(w: StreakWorld) -> None:
     lock(w, w.a, ago(5), met=True)
     days = calendar_days(w.bob())
     assert days[ago(2).isoformat()]["locked"] is False
-    assert days[ago(2).isoformat()]["status"] == "near"  # B 的 D−2 缺口 240.25（< 275）
+    # energy-simple 重写：W = 300 + Garmin bmr 1300 = 1600（不再用公式 1240.25）→ 缺口 300 ≥ 275
+    assert days[ago(2).isoformat()]["status"] == "met"
     assert days[ago(5).isoformat()]["locked"] is False
     assert days[ago(5).isoformat()]["status"] == "incomplete"
 
@@ -498,4 +506,4 @@ def test_yesterday_by_account_timezone() -> None:
     assert sa["yesterday_status"] == "pending"
     assert sa["current"] == 7
     assert sb["yesterday_status"] == "met"
-    assert sb["current"] == 1  # B：D−1 达成、D−2 接近
+    assert sb["current"] == 4  # energy-simple 重写：B 的 W = 1600，D−1 … D−4 都达成（原 D−2 接近）

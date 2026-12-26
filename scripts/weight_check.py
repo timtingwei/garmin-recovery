@@ -8,6 +8,7 @@
 运行结束自动删除；正式库只被读取一次（备份），不会被修改。
 """
 
+import math
 import os
 import sqlite3
 import statistics
@@ -17,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from garmin_recovery.metrics.energy import ema
-from garmin_recovery.report.energy import ETA_DAYS, _Energy, weight_trend
+from garmin_recovery.report.energy import _Energy, weight_trend
 from garmin_recovery.storage.db import Store
 
 if len(sys.argv) < 2:
@@ -167,148 +168,103 @@ try:
                 f"不到一半（除以窗口总天数 + 趋势滞后）"
             )
 
-    # ============================================================ 三、预计达成
-    print("\n## 三、预计达成（预计天数 = (趋势 − 目标) × 7700 ÷ 过去 30 天平均缺口）")
-    e = _Energy(store, aid, today - timedelta(days=ETA_DAYS + 30), today)
-    r = e.eta(today)
-    print(
-        f"目标 {fmt(r['target_kg'])}，趋势 {fmt(r['trend_kg'])}，剩余 {fmt(r['remaining_kg'])}，"
-        f"平均缺口 {fmt(r['avg_deficit'], 0)}，计入天数 {r['complete_days']}，"
-        f"预计 {r['days']} 天 → {r['eta']}（{r['reason'] or '正常'}）"
-    )
-    print(
-        f"资料：性别 {e.sex}，出生年 {e.birth_year}，身高 {e.height_cm}；目标每周 {e.goal.get('weekly_rate_kg')}"
-    )
-    if e.height_cm is None or e.birth_year is None or e.sex is None:
-        findings.append(
-            "个人资料不全（性别/出生年/身高），基础代谢公式会退回 Garmin 值或按男女平均计算"
-        )
+    # ============================================================ 三、手表校正系数 c（energy-simple 1）
+    from garmin_recovery.metrics.energy import bmr_mifflin, day_fraction, target_deficit
 
+    e = _Energy(store, aid, today - timedelta(days=60), today)
+    print("\n## 三、手表校正系数 c（每周一算一次，最近 8 周）")
+    print(f"开始日（第一条饮食记录）：{e.start_day}")
     print(
-        "\n日期        记录完整 摄入  Garmin基代 公式基代 活动  S'(新消耗) 旧消耗  k      新缺口 旧缺口"
+        "周一        c      原因                    窗口                     记全 称重 跨度  平均摄入 每周速度 实际消耗 手表平均 原始比值"
     )
-    new_defs, old_defs, bmr_diff, dropped = [], [], [], 0
-    for d in e._past(today, ETA_DAYS):
-        st = e.stats.get(d, {})
-        bmr, src_ = e.bmr(d)
-        sp = e.s_prime(d, False)
-        k, why = e.calibration_for(d)
-        intake = e.intake(d)
-        nd = e.day_deficit(d)
-        gb, ac = st.get("bmr_kcal"), st.get("active_kcal")
-        old = None if gb is None or ac is None else gb + ac
-        od = None if not e.complete(d) or old is None or intake is None else old - intake
-        if nd is not None:
-            new_defs.append(nd)
-        if od is not None:
-            old_defs.append(od)
-            if nd is None:
-                dropped += 1
-        if gb is not None and bmr is not None and src_ == "formula":
-            bmr_diff.append(bmr - gb)
+    monday = today - timedelta(days=today.weekday())
+    for k in range(7, -1, -1):
+        m = monday - timedelta(days=7 * k)
+        c = e.correction_for(m)
+        rw = c["rate_kg_per_week"]
         print(
-            f"{d}  {'是' if e.complete(d) else '否':<6} {fmt(intake, 0):>5} {fmt(gb):>8} "
-            f"{fmt(None if bmr is None else round(bmr)):>6}({src_[0]}) {fmt(ac):>5} {fmt(None if sp is None else round(sp)):>8} "
-            f"{fmt(old):>6}  {k:.2f}{'*' if why else ' '} {fmt(None if nd is None else round(nd)):>6} "
-            f"{fmt(None if od is None else round(od)):>6}"
+            f"{m}  {c['c']:.3f}{'*' if c['clamped'] else ' '} {str(c['reason'] or '已启用'):<22} "
+            f"{c['window_start']}~{c['window_end']}  {c['logged_days']:>3} {c['weigh_ins']:>4} {c['span_days']:>4}  "
+            f"{fmt(c['avg_intake'], 0):>7} {fmt(None if rw is None else rw, 2):>7} "
+            f"{fmt(c['implied_burn'], 0):>7} {fmt(c['avg_watch'], 0):>7} {fmt(c['raw_ratio'], 3):>7}"
         )
+    cur = e.correction_for(today)
+    print(f"本周一句话：{cur['sentence']}")
+    if cur["reason"]:
+        findings.append(f"校正未启用（{cur['reason']}）：{cur['sentence']}")
+    elif cur["clamped"]:
+        findings.append(f"校正已到上限（原始比值 {cur['raw_ratio']:.2f}），请检查 Garmin 资料")
 
-    avg_new = statistics.mean(new_defs) if new_defs else None
-    avg_old = statistics.mean(old_defs) if old_defs else None
+    # ============================================================ 四、预计达成（energy-simple 2）
+    print("\n## 四、预计达成（剩余 ÷ 最近 4 周有效称重的回归速度；称重不够时按计划）")
+    r = e.eta(today)
+    ex = e.explain(today)
     print(
-        f"\n平均缺口：新口径 {fmt(avg_new, 0)}（{len(new_defs)} 天）；旧口径近似 {fmt(avg_old, 0)}（{len(old_defs)} 天）"
+        f"目标 {fmt(r['target_kg'])}，趋势 {fmt(r['trend_kg'])}，剩余 {fmt(r['remaining_kg'])}；"
+        f"模式 {r['mode']}，每周速度 {fmt(r['rate_kg_per_week'], 3)}，计划 {r['plan_rate_kg']}；"
+        f"→ {r['days']} 天（{r['eta']}，{r['reason'] or '正常'}{'，early' if r['note'] else ''}）"
     )
-    if bmr_diff:
-        md = statistics.mean(bmr_diff)
-        print(f"公式基代 − Garmin 基代 平均 {md:+.0f} kcal/天")
-        if md < -50:
-            findings.append(
-                f"公式基础代谢比 Garmin 平均低 {-md:.0f} kcal/天，每天缺口相应变小，预计日期推后"
-            )
-    if dropped:
-        findings.append(f"{dropped} 天因手表数据不完整（S' 为空）不再计入平均缺口")
-    rem = r["remaining_kg"]
-    if rem and rem > 0:
-        if avg_old and avg_old > 0:
-            dd = round(rem * 7700 / avg_old)
-            print(f"按旧口径近似：{dd} 天 → {today + timedelta(days=dd)}")
-            if r["days"]:
-                findings.append(f"预计达成：新口径 {r['days']} 天，旧口径近似 {dd} 天")
-        rem_latest = w[last_d] - (r["target_kg"] or 0)
-        if avg_new and avg_new > 0:
-            dl = round(rem_latest * 7700 / avg_new)
-            print(
-                f"剩余改用最新称重（{rem_latest:.2f} kg）：{dl} 天 → {today + timedelta(days=dl)}"
-            )
-        recent = [d for d in sel if d >= today - timedelta(days=27)]
-        if len(recent) >= 3 and (recent[-1] - recent[0]).days >= 7:
-            xs = [(d - recent[0]).days for d in recent]
-            slope = statistics.linear_regression(xs, [w[d] for d in recent]).slope
-            if slope < 0:
-                ds = round(rem_latest / -slope)
-                print(
-                    f"按最近 4 周称重回归速度（{slope * 7:+.2f} kg/周）：{ds} 天 → {today + timedelta(days=ds)}"
-                    f"（前几周含较多水分，偏乐观）"
-                )
-            print(f"称重反推每天缺口 ≈ {-slope * 7700:.0f} kcal，对比记录算出的 {fmt(avg_new, 0)}")
-    if any(e.calibration_for(d)[1] for d in [today - timedelta(days=1)]):
-        findings.append(
-            f"校准系数未启用（{e.calibration_for(today - timedelta(days=1))[1]}），实际体重变化还没用来修正消耗"
+    for wi in ex["weigh_ins"]:
+        print(f"  {wi['day']}  {wi['kg']:.2f}  {'用' if wi['used'] else '排除（可疑）'}")
+    if (
+        r["mode"] == "actual"
+        and r["remaining_kg"]
+        and r["rate_kg_per_week"]
+        and r["rate_kg_per_week"] < 0
+    ):
+        hand = math.ceil(round(r["remaining_kg"] / (-r["rate_kg_per_week"] / 7), 6))
+        ok = abs(hand - (r["days"] or 0)) <= 1
+        print(
+            f"手算核对：{r['remaining_kg']:.3f} ÷ ({-r['rate_kg_per_week']:.3f} ÷ 7) ≈ {hand} 天 → {'OK' if ok else '不一致'}"
         )
+        if not ok:
+            findings.append("预计达成手算与显示不一致")
+    findings.append(f"预计达成：{r['mode']} 模式 {r['days']} 天（{r['reason'] or '正常'}）")
 
-    # ============================================================ 四、达成判定新旧对照（deficit-unify）
-    print("\n## 四、达成判定：旧口径（P = k×(S'−E) + Ē + r×(E−Ē)）vs 新口径（统一缺口 k×S' − 摄入）")
-    from garmin_recovery.metrics.energy import target_deficit
-
-    e4 = _Energy(store, aid, today - timedelta(days=60 + ETA_DAYS), today)
-    dd_target = target_deficit(e4.rate)
-    r_pct = e4.pct / 100
-    counts = {"旧达成": 0, "新达成": 0, "旧达成→新未达成": 0, "旧未达成→新达成": 0, "待确认": 0}
-    print("日期        完整 摄入  E     Ē     旧缺口 新缺口 旧 新 锁定")
-    for d in e4._past(today, 60):
-        if not e4.complete(d):
+    # ============================================================ 五、达成判定：PR A 口径 vs 简化口径
+    print(
+        "\n## 五、达成判定：PR A 口径（公式基础代谢 S' − 摄入，k 按 1）vs 简化口径（c × 手表 − 摄入）"
+    )
+    prof = (store.query(aid, "profile") or [{}])[0]
+    height, birth = prof.get("height_cm"), prof.get("birth_year")
+    dd = target_deficit(e.rate)
+    counts = {"旧达成": 0, "新达成": 0, "旧→新未达成": 0, "旧未→新达成": 0, "待确认": 0}
+    print("日期        摄入  手表W  c      旧缺口 新缺口 旧 新 锁定")
+    for d in e._past(today, 60):
+        if not e.complete(d):
             continue
-        sp, intake = e4.s_prime(d, False), e4.intake(d) or 0.0
-        ex, usual, k = e4.exercise.get(d, 0.0), e4.usual_exercise(d), e4.k(d)
-        old_p = None
-        if sp is not None:
-            old_p = k * (sp - ex) + (ex if usual is None else usual + r_pct * (ex - usual))
-        old_def = None if old_p is None else old_p - intake
-        new_def = e4.deficit(d, None)
-        old_met = old_def is not None and old_def >= dd_target - 1e-9
-        new_met = e4.met(d, today)
-        locked = d in e4.finishes
+        st = e.stats.get(d) or {}
+        intake = e.intake(d) or 0.0
+        fml = bmr_mifflin(
+            e.trend.get(d), height, None if birth is None else d.year - int(birth), e.sex
+        )
+        frac = day_fraction(st.get("bmr_kcal"), e.b_ref(d))
+        old_sp = None
+        if (
+            st.get("steps") is not None
+            and st.get("active_kcal") is not None
+            and frac is not None
+            and frac >= 0.9
+        ):
+            old_sp = st["active_kcal"] + (fml if fml is not None else (e.b_ref(d) or 0)) * frac
+        old_def = None if old_sp is None else old_sp - intake
+        new_def = e.deficit(d, None)
+        old_met = old_def is not None and old_def >= dd - 1e-9
+        new_met = e.met(d, today)
         counts["旧达成"] += old_met
         counts["新达成"] += new_met is True
         counts["待确认"] += new_met == "pending"
-        counts["旧达成→新未达成"] += old_met and new_met is False
-        counts["旧未达成→新达成"] += (not old_met) and new_met is True
+        counts["旧→新未达成"] += old_met and new_met is False
+        counts["旧未→新达成"] += (not old_met) and new_met is True
         mark = {True: "✓", False: "✗", None: "-", "pending": "?"}
+        w_ = e.watch(d, False)
         print(
-            f"{d}  是   {intake:>5.0f} {ex:>5.0f} {fmt(usual, 0):>5} "
-            f"{fmt(None if old_def is None else round(old_def)):>6} "
-            f"{fmt(None if new_def is None else round(new_def)):>6} "
-            f"{mark[old_met]}  {mark[new_met]}  {'锁' if locked else ''}"
+            f"{d}  {intake:>5.0f} {fmt(None if w_ is None else round(w_)):>6} {e.k(d):.3f} "
+            f"{fmt(None if old_def is None else round(old_def)):>6} {fmt(None if new_def is None else round(new_def)):>6} "
+            f"{mark[old_met]}  {mark[new_met]}  {'锁' if d in e.finishes else ''}"
         )
     print("统计（最近 60 天完整日）：" + "，".join(f"{k} {v}" for k, v in counts.items()))
-    if counts["旧达成→新未达成"]:
-        findings.append(
-            f"最近 60 天有 {counts['旧达成→新未达成']} 天旧口径判达成、新口径判未达成"
-            "（多为休息日：旧口径按平时运动量计消耗）"
-        )
-
-    ex_ = e4.explain(today)
-    cal = ex_["calibration"]
-    print(
-        f"\n预计达成 explain：剩余 {fmt(ex_['remaining_kg'])} kg × 7700 = {fmt(ex_['kcal_needed'], 0)}，"
-        f"加权平均缺口 {fmt(ex_['avg_deficit'], 0)}（计入 {len(ex_['used'])} 天，不计入 {len(ex_['excluded'])} 天）"
-        f" → {ex_['days']} 天；k = {cal['k']:.2f}（{cal['reason'] or '已启用'}），"
-        f"最长连续记全 {cal['longest_run']}/{cal['need']} 天"
-    )
-    if cal["reason"]:
-        findings.append(
-            f"校准未启用：最近 28 天最长连续记全 {cal['longest_run']} 天，需要 {cal['need']} 天"
-        )
+    findings.append("达成判定（最近 60 天）：" + "，".join(f"{k} {v}" for k, v in counts.items()))
 
     # ============================================================ 结论
     print("\n## 自动发现")

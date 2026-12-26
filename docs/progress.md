@@ -8,8 +8,7 @@
 ## 进行中
 | 功能 | 规格 | Issue / PR | 当前阶段 | 负责 |
 |---|---|---|---|---|
-| 缺口口径统一 PR A 后端 | specs/deficit-unify.md | #59 / PR #61 | stage:merge（审查、验收、冒烟已过） | 本机 jamie56 |
-| 简化消耗与预计达成（后端） | specs/energy-simple.md | #63 | stage:tests | 本机 jamie56 |
+| 简化消耗与预计达成（后端） | specs/energy-simple.md | #63 | stage:impl | 本机 jamie56 |
 | 缺口口径统一 + 简化方案 界面 | specs/deficit-unify.md、specs/energy-simple.md | #60 | 等 #61、#63 | 本机 jamie56 |
 
 ## 待办（按优先级）
@@ -33,8 +32,10 @@
 | 消耗口径修正、缺口统一、连续达成、月历、HRV 进度（PR A 后端） | specs/deficit-streak.md | #45 | 2026-12-20 |
 | 同上（PR B 界面与算法说明） | specs/deficit-streak.md | #47 | 2026-12-21 |
 | 体重趋势、每周速度、预计达成修正与手动体重管理（含诊断脚本 #53） | specs/weight-fix.md | #56 | 2026-12-21 |
+| 缺口口径统一、达成锁定、待确认、预计达成 explain（PR A 后端） | specs/deficit-unify.md | #61 | 2026-12-25 |
 
 ## 已知问题 / 运维提醒
+- #61（deficit-unify PR A）已合并、未部署：等 energy-simple 后端和界面 PR B 做完一起部署
 - 2026-12-25 起开发机换成 jamie56（~/garmin-recovery），已配好，本机没有真实数据，冒烟照旧在 NAS
 - 已部署到 NAS：#44 #45 #47（2026-12-21）
 - 仓库已改为公开（2026-12-20），GitHub Actions 免费运行，不再受账单影响
