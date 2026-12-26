@@ -86,7 +86,7 @@ export function render(state, data) {
   return `
   <div class="page-head"><h1>饮食</h1><select id="foodDay" data-food-day aria-label="日期">${days}</select></div>
   <div class="grid food">
-    ${deficitCard(e, { isToday: data.day === state.baseDay, buttons: e.calibration_reason ? "" : '<p class="reason">预计消耗已按你的实际体重变化校准</p>' })}
+    ${deficitCard(e, { isToday: data.day === state.baseDay, buttons: e.correction?.sentence ? `<p class="reason">手表校正：${esc(e.correction.sentence)}</p>` : "" })}
     <section class="card" id="foodActions">
       <h2>记录到</h2>
       ${mealSeg}

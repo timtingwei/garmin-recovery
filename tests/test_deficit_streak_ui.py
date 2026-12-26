@@ -20,6 +20,14 @@
   明细检查"✅ 达成""饮食没记全，不计入"，图例检查"只统计饮食记全的日子"
 - 恢复分基线建立中：旧文案"需要至少 14 天的 HRV 数据"应被替换
 - 算法说明页"运动消耗吃回比例"改为双向生效，旧的"（不会小于 0）"不应再出现
+  （已被 deficit-unify 2 推翻：吃回只作用在多做的运动上，相关断言已删除）
+
+被 deficit-unify / energy-simple 取代的部分（Issue #60 改写，
+新检查见 tests/test_energy_simple_ui.py）：
+- 3.2「今天吃完了」只记在本设备 → deficit-unify 3.3 改为服务器锁定
+- 4 算法说明页的基础代谢（Mifflin、完整度）、今日可吃额度 / 今日缺口 / 吃回比例三节、
+  「连续达成与月历」标题 → energy-simple 5 的五节
+  （手表消耗、校正系数、缺口与额度、连续达成、预计达成）
 """
 
 from __future__ import annotations
@@ -30,6 +38,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from jsstatic import strip_js_comments
 
 from garmin_recovery.storage.db import Store
 from garmin_recovery.web.app import create_app
@@ -77,12 +86,6 @@ def src(entry: str) -> str:
 def all_js() -> str:
     """static/ 下全部前端 JS。"""
     return "\n".join(_read(p) for p in sorted(STATIC.rglob("*.js")))
-
-
-def strip_js_comments(text: str) -> str:
-    """粗略去掉 JS 注释：/* … */ 和行首或空白后的 // …（不动 "://"）。"""
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    return re.sub(r"(^|[\s;{}(),])//[^\n]*", r"\1", text)
 
 
 def algorithms() -> str:
@@ -180,11 +183,12 @@ def test_streak_uses_api_fields() -> None:
         assert re.search(rf"\b{field}\b", code), field
 
 
-def test_finish_today_button_and_local_storage() -> None:
-    """规格 3.2："今天吃完了"按钮；点击后在 localStorage 记 {账号 id, 日期, 已吃 kcal 合计}。"""
-    code = all_js()
+def test_finish_today_button() -> None:
+    """规格 3.2："今天吃完了"按钮。
+    （原 test_finish_today_button_and_local_storage 还断言"点击后在 localStorage 记 {账号 id, 日期,
+    已吃}"，已被 deficit-unify 3.3 取代：改为 POST /api/today/finish，
+    见 test_energy_simple_ui.py。）"""
     assert "今天吃完了" in src(TODAY)
-    assert "localStorage" in code
 
 
 def test_badges_3_7_14_30() -> None:
@@ -286,34 +290,27 @@ def test_old_baseline_copy_replaced() -> None:
 # ================================================================ 4 算法说明页
 
 
-def test_algorithms_bmr_section() -> None:
-    """规格 4：新增"基础代谢"一节：Mifflin-St Jeor 公式、完整度 f、哪些日子算没有消耗数据。"""
-    html = algorithms()
-    assert missing(html, ["基础代谢", "Mifflin", "完整度"]) == []
-
-
-def test_algorithms_budget_sections() -> None:
-    """规格 4：改写"建议摄入"→"今日可吃额度"、"今日缺口"、"运动消耗吃回比例"三节为 1.2 的公式
-    （非运动消耗 N、预计全天消耗 P、额度 = P − 目标缺口、预计缺口 = P − 已吃）。"""
-    html = algorithms()
-    fragments = ["今日可吃额度", "今日缺口", "吃回比例", "预计全天消耗", "非运动消耗"]
-    assert missing(html, fragments) == []
+# test_algorithms_bmr_section、test_algorithms_budget_sections 已删除：
+# energy-simple 5 去掉公式基础代谢
+# （Mifflin）、完整度，额度 / 缺口 / 吃回合并为「缺口与额度」一节，不再有「非运动消耗」。
+# 新检查见 test_energy_simple_ui.py 的 test_algorithms_five_sections /
+# test_algorithms_section_content。
 
 
 def test_algorithms_streak_section() -> None:
-    """规格 4：新增"连续达成与月历"一节：达标定义、从昨天往前数、今天达成后加 1、近似达标 70%、
-    没记全的日子不计入。"""
+    """规格 4：「连续达成」一节：近似达标 70%、没记全的日子不计入。
+    （原标题「连续达成与月历」按 energy-simple 5 改为「连续达成」，以标题开头匹配即可。）"""
     html = algorithms()
-    assert missing(html, ["连续达成与月历", "70%", "没记全"]) == []
+    assert missing(html, ["连续达成", "70%", "没记全"]) == []
 
 
 def test_algorithms_old_formulas_removed() -> None:
-    """规格 4 / 3.1：旧的"还差 = 目标缺口 − 今日缺口"、旧"建议摄入 = k × 平时消耗 …"公式不再出现；
-    吃回比例双向生效（1.2），旧的"额外运动（不会小于 0）"不再出现。"""
+    """规格 4 / 3.1：旧的"还差 = 目标缺口 − 今日缺口"、旧"建议摄入 = k × 平时消耗 …"公式不再出现。
+    （原来还断言"不会小于 0"不出现（吃回双向生效），已被 deficit-unify 2 推翻：
+    多做的运动 X⁺ = max(0, E − Ē) 本来就不会小于 0，该断言删除。）"""
     html = algorithms_no_comments()
     assert not re.search(r"还差\s*=\s*目标缺口", html)
     assert not re.search(r"建议摄入\s*=", html)
-    assert "不会小于 0" not in html
 
 
 # ================================================================ 静态文件经 FastAPI 返回
@@ -335,7 +332,7 @@ def test_page_modules_served(client: TestClient, page: str) -> None:
 
 
 def test_algorithms_page_served(client: TestClient) -> None:
-    """规格 4：/algorithms.html 返回更新后的页面（含"连续达成与月历"）。"""
+    """规格 4：/algorithms.html 返回更新后的页面（含"连续达成"；标题按 energy-simple 5 改写）。"""
     resp = client.get("/algorithms.html")
     assert resp.status_code == 200
-    assert "连续达成与月历" in resp.text
+    assert "连续达成" in resp.text
